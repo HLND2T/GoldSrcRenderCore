@@ -669,6 +669,33 @@ static void TestBSPSurfaceExtentLimit()
     }
 }
 
+static void TestBSPSvEngineTextureCoordinates()
+{
+    using namespace GoldSrcRenderTest;
+
+    constexpr float tMinimum                      = -192384.0f;
+    constexpr float tExtent                       = 128.0f;
+    constexpr float tVector[BSPTextureVectorSize] = {0, tExtent / TestBSPQuadSize, 0, tMinimum};
+    auto            file                          = MakeTestBSP();
+    const auto      texInfo                       = ReadBSPLumpOffset(file.data(), BSPTexInfoLump) + TestBSPFloorSlot * TestBSPTexInfoBytes;
+    std::memcpy(file.data() + texInfo + sizeof(tVector), tVector, sizeof(tVector));
+
+    const auto bindings = MakeTestBSPBindings(1);
+    auto       asset    = TestBSPAsset(file, bindings);
+    Require(ErrorCode::InvalidData == ValidateBSPAsset(asset), "GoldSrc retains its original texture coordinate bounds");
+
+    asset.layout = BSPLayout::SvEngine;
+    BSPWorld world;
+    Require(ErrorCode::None == ValidateBSPAsset(asset), "accept a SvEngine face below the GoldSrc coordinate bound");
+    Require(ErrorCode::None == BuildBSPWorld(asset, world), "build the SvEngine face with its lightmap");
+    const auto      first      = world.indices[world.surfaces.front().firstIndex];
+    const auto      corner     = first + 2;
+    constexpr float pageExtent = BSPLightmapPageSize * 16.0f;
+    Require(tMinimum == world.faces.front().textureMins[1] &&
+                tExtent == (world.lightmapTexcoords[corner].y - world.lightmapTexcoords[first].y) * pageExtent,
+            "the face spans 128 texture units at its negative T origin");
+}
+
 //Every submodel has an entry per face of its range, in order; a drawn face names its surface and gives the lightmap
 //coordinates and frame of the surface's vertices exactly, so that what is drawn over it lines up with it.
 static void TestBSPFaces()
@@ -1006,6 +1033,7 @@ int main()
     TestBSPSubmodels();
     TestBSPCameraDistance();
     TestBSPSurfaceExtentLimit();
+    TestBSPSvEngineTextureCoordinates();
     TestBSPEmptyDrawingHull();
     TestBSPFaces();
     TestBSPFaceFrames();
