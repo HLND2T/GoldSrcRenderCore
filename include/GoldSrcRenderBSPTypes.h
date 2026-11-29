@@ -12,11 +12,12 @@
 namespace GoldSrcRender
 {
 //Lump table of a BSP30 file. BlueShift, the layout of the bshift game directory, swaps the table entries of the
-//entities and the planes; every other lump is where GoldSrc expects it.
+//entities and the planes. SvEngine uses the GoldSrc lump table with wider bounds for face texture coordinates.
 enum class BSPLayout : std::uint32_t
 {
     GoldSrc,
-    BlueShift
+    BlueShift,
+    SvEngine
 };
 
 //A detail texture of a miptex slot, as a map's maps/<name>_detail.txt lists them: the slot's surfaces drawn with

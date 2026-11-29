@@ -76,8 +76,9 @@ constexpr double BSPMaxTextureCoordinate = 268435456.0;
 
 //Initial texture coordinate bounds of GoldSrc's CalcSurfaceExtents. They are kept because they change the extents
 //of faces lying entirely beyond them.
-constexpr float BSPExtentsInitialMin = 999999.0f;
-constexpr float BSPExtentsInitialMax = -99999.0f;
+constexpr float  BSPExtentsInitialMin    = 999999.0f;
+constexpr float  BSPExtentsInitialMax    = -99999.0f;
+constexpr double BSPSvEngineExtentsBound = 2147483648.0;
 
 //Lightmap coordinates sample luxel centers; a page spans BSPLightmapPageSize luxels.
 constexpr float BSPLightmapHalfLuxel  = BSPLuxelSize / 2.0f;
@@ -138,6 +139,7 @@ static Vector3 Normalize(const Vector3& vector)
 struct BSPFileView
 {
     const std::uint8_t* pFile{};
+    BSPLayout           layout{};
 
     std::uint32_t offsets[BSPLumpCount]{};
     std::uint32_t lengths[BSPLumpCount]{};
@@ -170,13 +172,14 @@ struct BSPFileView
 
 static ErrorCode ReadBSPHeader(const std::uint8_t* pFile, std::uint32_t fileBytes, BSPLayout layout, BSPFileView& file)
 {
-    if (layout > BSPLayout::BlueShift)
+    if (layout > BSPLayout::SvEngine)
         return ErrorCode::InvalidData;
 
     if (!ValidArray(pFile, fileBytes) || fileBytes < BSPHeaderBytes || fileBytes > MaxAssetBytes || ReadUInt32(pFile, 0) != BSPVersion)
         return ErrorCode::InvalidData;
 
-    file.pFile = pFile;
+    file.pFile  = pFile;
+    file.layout = layout;
 
     for (std::uint32_t i = 0; i < BSPLumpCount; ++i)
     {
@@ -779,13 +782,14 @@ struct BSPFaceExtents
 //SvEngine; GoldSrc's limit of 512 is lower, so its maps stay valid.
 static ErrorCode ComputeFaceExtents(const BSPFileView& file, const BSPFace& face, const BSPTexInfo& texInfo, std::int32_t flags, BSPFaceExtents& extents)
 {
-    float mins[BSPTextureAxes];
-    float maxs[BSPTextureAxes];
+    const bool bSvEngine = file.layout == BSPLayout::SvEngine;
+    double     mins[BSPTextureAxes];
+    double     maxs[BSPTextureAxes];
 
     for (std::uint32_t axis = 0; axis < BSPTextureAxes; ++axis)
     {
-        mins[axis] = BSPExtentsInitialMin;
-        maxs[axis] = BSPExtentsInitialMax;
+        mins[axis] = bSvEngine ? BSPSvEngineExtentsBound : BSPExtentsInitialMin;
+        maxs[axis] = bSvEngine ? -BSPSvEngineExtentsBound : BSPExtentsInitialMax;
     }
 
     for (std::uint32_t i = 0; i < face.edgeCount; ++i)
@@ -799,9 +803,10 @@ static ErrorCode ComputeFaceExtents(const BSPFileView& file, const BSPFace& face
             if (!(std::fabs(value) <= BSPMaxTextureCoordinate))
                 return ErrorCode::InvalidData;
 
-            //GoldSrc keeps the extremes as floats.
-            mins[axis] = std::min(mins[axis], static_cast<float>(value));
-            maxs[axis] = std::max(maxs[axis], static_cast<float>(value));
+            //SvEngine retains double precision through luxel alignment.
+            const double coordinate = bSvEngine ? value : static_cast<float>(value);
+            mins[axis]              = std::min(mins[axis], coordinate);
+            maxs[axis]              = std::max(maxs[axis], coordinate);
         }
     }
 
