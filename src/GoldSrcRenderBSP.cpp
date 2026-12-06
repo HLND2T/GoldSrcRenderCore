@@ -76,9 +76,9 @@ constexpr double BSPMaxTextureCoordinate = 268435456.0;
 
 //Initial texture coordinate bounds of GoldSrc's CalcSurfaceExtents. They are kept because they change the extents
 //of faces lying entirely beyond them.
-constexpr float  BSPExtentsInitialMin    = 999999.0f;
-constexpr float  BSPExtentsInitialMax    = -99999.0f;
-constexpr double BSPSvEngineExtentsBound = 2147483648.0;
+constexpr float BSPExtentsInitialMin    = 999999.0f;
+constexpr float BSPExtentsInitialMax    = -99999.0f;
+constexpr float BSPSvEngineExtentsBound = 2147483648.0f;
 
 //Lightmap coordinates sample luxel centers; a page spans BSPLightmapPageSize luxels.
 constexpr float BSPLightmapHalfLuxel  = BSPLuxelSize / 2.0f;
@@ -783,8 +783,8 @@ struct BSPFaceExtents
 static ErrorCode ComputeFaceExtents(const BSPFileView& file, const BSPFace& face, const BSPTexInfo& texInfo, std::int32_t flags, BSPFaceExtents& extents)
 {
     const bool bSvEngine = file.layout == BSPLayout::SvEngine;
-    double     mins[BSPTextureAxes];
-    double     maxs[BSPTextureAxes];
+    float      mins[BSPTextureAxes];
+    float      maxs[BSPTextureAxes];
 
     for (std::uint32_t axis = 0; axis < BSPTextureAxes; ++axis)
     {
@@ -803,10 +803,10 @@ static ErrorCode ComputeFaceExtents(const BSPFileView& file, const BSPFace& face
             if (!(std::fabs(value) <= BSPMaxTextureCoordinate))
                 return ErrorCode::InvalidData;
 
-            //SvEngine retains double precision through luxel alignment.
-            const double coordinate = bSvEngine ? value : static_cast<float>(value);
-            mins[axis]              = std::min(mins[axis], coordinate);
-            maxs[axis]              = std::max(maxs[axis], coordinate);
+            //Both GoldSrc and SvEngine store texture coordinate extremes as floats before luxel alignment.
+            const auto coordinate = static_cast<float>(value);
+            mins[axis]            = std::min(mins[axis], coordinate);
+            maxs[axis]            = std::max(maxs[axis], coordinate);
         }
     }
 

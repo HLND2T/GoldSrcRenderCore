@@ -696,6 +696,62 @@ static void TestBSPSvEngineTextureCoordinates()
             "the face spans 128 texture units at its negative T origin");
 }
 
+static void TestBSPSvEngineFloatExtentsRounding()
+{
+    using namespace GoldSrcRenderTest;
+
+    //At +/-512, 64 * 2^-22 = 2^-16 is below half-ULP(512.0f) = 2^-15: double crosses the 16-texel boundary into 6x5
+    //luxels (overflowing floor2's exact 5x5 two-style tail), while float rounds back to +/-512.0f and keeps 5x5.
+    constexpr float        baseOffset     = 448.0f;
+    constexpr float        expectedNegMin = -512.0f;
+    constexpr float        subUlpScale    = 1.0f / 4194304.0f;
+    constexpr float        unitScale      = 1.0f;
+    constexpr std::int32_t expectedExtent = static_cast<std::int32_t>(TestBSPQuadSize);
+    constexpr float        pageExtent     = BSPLightmapPageSize * 16.0f;
+    const auto             bindings       = MakeTestBSPBindings(1);
+
+    struct BoundaryCase
+    {
+        float        sVector[BSPTextureVectorSize];
+        std::int32_t expectedTextureMinS;
+        const char*  szLabel;
+    };
+
+    const BoundaryCase cases[] = {
+        {{-(unitScale + subUlpScale), 0, 0, -baseOffset}, static_cast<std::int32_t>(expectedNegMin), "negative floor boundary"},
+        {{unitScale + subUlpScale, 0, 0, baseOffset}, static_cast<std::int32_t>(baseOffset), "positive ceil boundary"},
+    };
+
+    for (const auto& testCase : cases)
+    {
+        auto lumps = MakeTestBSPLumps();
+        std::memcpy(lumps[BSPTexInfoLump].data() + TestBSPFloor2Slot * TestBSPTexInfoBytes, testCase.sVector, sizeof(testCase.sVector));
+
+        const auto file  = AssembleTestBSP(lumps, BSPLayout::SvEngine);
+        auto       asset = TestBSPAsset(file, bindings);
+        asset.layout     = BSPLayout::SvEngine;
+
+        BSPWorld world;
+        Require(ErrorCode::None == ValidateBSPAsset(asset), testCase.szLabel);
+        Require(ErrorCode::None == BuildBSPWorld(asset, world), testCase.szLabel);
+
+        const auto& face = world.faces[TestBSPFloor2Face];
+        Require(face.textureMins[0] == testCase.expectedTextureMinS, "SvEngine rounds face extents to float before luxel alignment");
+
+        const auto& surface = world.surfaces[face.surface];
+        const auto  first   = world.indices[surface.firstIndex];
+        const auto  corner  = first + 2;
+        Require(static_cast<float>(expectedExtent) == std::fabs(world.lightmapTexcoords[corner].x - world.lightmapTexcoords[first].x) * pageExtent,
+                "SvEngine lightmap span matches the 5x5 float-rounded extents");
+
+        lumps[BSPLightingLump].pop_back();
+        const auto truncated      = AssembleTestBSP(lumps, BSPLayout::SvEngine);
+        auto       truncatedAsset = TestBSPAsset(truncated, bindings);
+        truncatedAsset.layout     = BSPLayout::SvEngine;
+        Require(ErrorCode::InvalidData == ValidateBSPAsset(truncatedAsset), "truncated SvEngine lighting lump is still rejected");
+    }
+}
+
 //Every submodel has an entry per face of its range, in order; a drawn face names its surface and gives the lightmap
 //coordinates and frame of the surface's vertices exactly, so that what is drawn over it lines up with it.
 static void TestBSPFaces()
@@ -1034,6 +1090,7 @@ int main()
     TestBSPCameraDistance();
     TestBSPSurfaceExtentLimit();
     TestBSPSvEngineTextureCoordinates();
+    TestBSPSvEngineFloatExtentsRounding();
     TestBSPEmptyDrawingHull();
     TestBSPFaces();
     TestBSPFaceFrames();
