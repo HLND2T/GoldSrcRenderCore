@@ -65,11 +65,12 @@ constexpr std::uint32_t BSPAxes                  = 3;
 //GoldSrc's PLANE_Z plane type: the normal is the z axis.
 constexpr std::int32_t BSPPlaneAxialZ = 2;
 
-//Initial bounds of GoldSrc's BoundPoly, and the half SubdividePolygon finds the middle of a piece and rounds it to the
-//grid with, in double precision.
-constexpr float  BSPWaterBoundsInitialMin = 9999.0f;
-constexpr float  BSPWaterBoundsInitialMax = -9999.0f;
-constexpr double BSPWaterHalf             = 0.5;
+//Initial bounds of GoldSrc's BoundPoly (+-BSPWaterGoldSrcBound) and SvEngine's, which start at the largest coordinate
+//of its maps, and the half SubdividePolygon finds the middle of a piece and rounds it to the grid with, in double
+//precision.
+constexpr float  BSPWaterGoldSrcBound  = 9999.0f;
+constexpr float  BSPWaterSvEngineBound = 131072.0f;
+constexpr double BSPWaterHalf          = 0.5;
 
 //Texture coordinates beyond this are rejected so that face extents stay far from integer overflow.
 constexpr double BSPMaxTextureCoordinate = 268435456.0;
@@ -639,7 +640,7 @@ static float GetAxis(const Vector3& vector, std::uint32_t axis)
 
 //One step of GoldSrc's SubdividePolygon: cuts polygon on the first axis it can and goes on with the front part, then
 //the back part, or appends polygon to pieces when no axis can be cut. Pieces are appended in the order they are made.
-static ErrorCode SubdivideWaterPiece(const std::vector<Vector3>& polygon, std::vector<std::vector<Vector3>>& pieces)
+static ErrorCode SubdivideWaterPiece(const std::vector<Vector3>& polygon, float bound, std::vector<std::vector<Vector3>>& pieces)
 {
     if (polygon.size() > BSPMaxWaterPieceVertices)
         return ErrorCode::InvalidData;
@@ -649,8 +650,8 @@ static ErrorCode SubdivideWaterPiece(const std::vector<Vector3>& polygon, std::v
 
     for (std::uint32_t axis = 0; axis < BSPAxes; ++axis)
     {
-        mins[axis] = BSPWaterBoundsInitialMin;
-        maxs[axis] = BSPWaterBoundsInitialMax;
+        mins[axis] = bound;
+        maxs[axis] = -bound;
     }
 
     for (const auto& vertex : polygon)
@@ -685,8 +686,8 @@ static ErrorCode SubdivideWaterPiece(const std::vector<Vector3>& polygon, std::v
 
         distances[count] = distances[0];
 
-        //Bounds start at BoundPoly's +-9999, so beyond them a piece is not cut but kept whole on one side, which
-        //GoldSrc would cut again forever.
+        //Past the bounds BoundPoly starts at, the line may fall at a piece's edge: the piece is kept whole on one side,
+        //and GoldSrc would cut it there again forever.
         const bool bSplits = std::any_of(distances.begin(), distances.end(), [](float distance) { return distance > 0; }) &&
             std::any_of(distances.begin(), distances.end(), [](float distance) { return distance < 0; });
 
@@ -721,11 +722,11 @@ static ErrorCode SubdivideWaterPiece(const std::vector<Vector3>& polygon, std::v
             }
         }
 
-        auto code = SubdivideWaterPiece(front, pieces);
+        auto code = SubdivideWaterPiece(front, bound, pieces);
         if (!Succeeded(code))
             return code;
 
-        return SubdivideWaterPiece(back, pieces);
+        return SubdivideWaterPiece(back, bound, pieces);
     }
 
     if (pieces.size() >= BSPMaxWaterPieces)
@@ -736,11 +737,12 @@ static ErrorCode SubdivideWaterPiece(const std::vector<Vector3>& polygon, std::v
     return ErrorCode::None;
 }
 
-ErrorCode SubdivideBSPWaterPolygon(const std::vector<Vector3>& polygon, std::vector<std::vector<Vector3>>& pieces)
+ErrorCode SubdivideBSPWaterPolygon(const std::vector<Vector3>& polygon, BSPLayout layout, std::vector<std::vector<Vector3>>& pieces)
 {
     pieces.clear();
 
-    const auto code = SubdivideWaterPiece(polygon, pieces);
+    const auto bound = layout == BSPLayout::SvEngine ? BSPWaterSvEngineBound : BSPWaterGoldSrcBound;
+    const auto code  = SubdivideWaterPiece(polygon, bound, pieces);
 
     if (!Succeeded(code))
     {
@@ -1003,7 +1005,7 @@ static ErrorCode ValidateBSPFaces(const BSPFileView& file, const std::vector<BSP
         {
             std::vector<std::vector<Vector3>> pieces;
 
-            code = SubdivideBSPWaterPolygon(ReadFacePolygon(file, face), pieces);
+            code = SubdivideBSPWaterPolygon(ReadFacePolygon(file, face), file.layout, pieces);
             if (!Succeeded(code))
                 return code;
         }
@@ -1375,7 +1377,7 @@ static BSPWaterSurface AppendWaterVertices(const BSPFileView& file, const BSPPen
     const auto  frame   = ReadFaceFrame(file, face, texInfo);
 
     std::vector<std::vector<Vector3>> pieces;
-    SubdivideBSPWaterPolygon(ReadFacePolygon(file, face), pieces);
+    SubdivideBSPWaterPolygon(ReadFacePolygon(file, face), file.layout, pieces);
 
     const Vector3 sAxis{texInfo.vectors[0][0], texInfo.vectors[0][1], texInfo.vectors[0][2]};
     const Vector3 tAxis{texInfo.vectors[1][0], texInfo.vectors[1][1], texInfo.vectors[1][2]};

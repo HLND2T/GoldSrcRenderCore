@@ -531,18 +531,21 @@ static void TestBSPWaterSubdivision()
     constexpr float marginWidth = gridSize + BSPWaterMinCutMargin;
     constexpr float narrowWidth = marginWidth - 2;
 
-    //The grid lines nearest to GoldSrc's BoundPoly bounds of +-9999, within and past them.
-    constexpr float lastLineWithinBounds = 9984;
-    constexpr float firstLinePastBounds  = 10112;
+    //Grid lines near GoldSrc's BoundPoly bounds of +-9999, within and past them, and near SvEngine's of +-131072: a
+    //face from 10112 is cut on a line at its edge when the bounds start at 9999.
+    constexpr float lastLineWithinBounds         = 9984;
+    constexpr float firstLinePastBounds          = 10112;
+    constexpr float lastLineWithinSvEngineBounds = 131072;
+    constexpr float firstLinePastSvEngineBounds  = 131136;
 
     std::vector<std::vector<Vector3>> pieces;
 
-    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(gridSize, gridSize), pieces) == ErrorCode::None && pieces.size() == 1, "a single cell is not cut");
+    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(gridSize, gridSize), BSPLayout::GoldSrc, pieces) == ErrorCode::None && pieces.size() == 1, "a single cell is not cut");
     Require(SamePolygon(pieces[0], MakeWaterRectangle(gridSize, gridSize)), "an uncut piece keeps its corners");
 
     //Cut at x = 64 first, the front (x >= 64) before the back, then each at y = 64: made in the order
     //(64..128, 64..128), (64..128, 0..64), (0..64, 64..128), (0..64, 0..64), drawn in reverse.
-    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(twoCells, twoCells), pieces) == ErrorCode::None && pieces.size() == 4, "two cells each way make four pieces");
+    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(twoCells, twoCells), BSPLayout::GoldSrc, pieces) == ErrorCode::None && pieces.size() == 4, "two cells each way make four pieces");
     Require(SamePolygon(pieces[0], MakeWaterRectangle(gridSize, gridSize)), "the last piece made is drawn first, its corners in order");
 
     //Cut pieces start at the first corner on their side, clipped corners where the cut crosses an edge.
@@ -550,12 +553,12 @@ static void TestBSPWaterSubdivision()
     Require(SamePolygon(pieces[3], lastPiece), "the first piece made is drawn last");
 
     //A cut needs 8 units on both sides.
-    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(marginWidth, gridSize), pieces) == ErrorCode::None && pieces.size() == 2, "a cut 8 units from an edge is made");
-    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(narrowWidth, gridSize), pieces) == ErrorCode::None && pieces.size() == 1, "a cut closer to an edge is not");
+    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(marginWidth, gridSize), BSPLayout::GoldSrc, pieces) == ErrorCode::None && pieces.size() == 2, "a cut 8 units from an edge is made");
+    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(narrowWidth, gridSize), BSPLayout::GoldSrc, pieces) == ErrorCode::None && pieces.size() == 1, "a cut closer to an edge is not");
 
     //A vertical face is cut along its own extents.
     const std::vector<Vector3> wall = {{0, 0, 0}, {0, twoCells, 0}, {0, twoCells, gridSize}, {0, 0, gridSize}};
-    Require(SubdivideBSPWaterPolygon(wall, pieces) == ErrorCode::None && pieces.size() == 2, "a vertical face is cut too");
+    Require(SubdivideBSPWaterPolygon(wall, BSPLayout::GoldSrc, pieces) == ErrorCode::None && pieces.size() == 2, "a vertical face is cut too");
 
     //GoldSrc stops on pieces of more than 60 corners; huge faces are refused before they exhaust memory.
     std::vector<Vector3> polygon;
@@ -563,16 +566,23 @@ static void TestBSPWaterSubdivision()
     for (std::uint32_t i = 0; i <= BSPMaxWaterPieceVertices; ++i)
         polygon.push_back({static_cast<float>(i), static_cast<float>(i * i) / gridSize, 0});
 
-    Require(SubdivideBSPWaterPolygon(polygon, pieces) == ErrorCode::InvalidData && pieces.empty(), "reject a piece of more than 60 corners");
+    Require(SubdivideBSPWaterPolygon(polygon, BSPLayout::GoldSrc, pieces) == ErrorCode::InvalidData && pieces.empty(), "reject a piece of more than 60 corners");
 
     polygon.pop_back();
-    Require(SubdivideBSPWaterPolygon(polygon, pieces) == ErrorCode::None, "accept a piece of 60 corners");
+    Require(SubdivideBSPWaterPolygon(polygon, BSPLayout::GoldSrc, pieces) == ErrorCode::None, "accept a piece of 60 corners");
 
-    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(-lastLineWithinBounds, -lastLineWithinBounds, lastLineWithinBounds, lastLineWithinBounds), pieces) == ErrorCode::InvalidData && pieces.empty(), "reject a face cut into too many pieces");
+    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(-lastLineWithinBounds, -lastLineWithinBounds, lastLineWithinBounds, lastLineWithinBounds), BSPLayout::GoldSrc, pieces) == ErrorCode::InvalidData && pieces.empty(), "reject a face cut into too many pieces");
 
     //Past the bounds GoldSrc keeps cutting a piece on a line at its edge, which leaves it whole.
-    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(firstLinePastBounds, 0, firstLinePastBounds + twoCells, gridSize), pieces) == ErrorCode::InvalidData && pieces.empty(), "reject a face past GoldSrc's bounds");
-    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(lastLineWithinBounds - twoCells, 0, lastLineWithinBounds, gridSize), pieces) == ErrorCode::None && pieces.size() == 2, "cut a face within GoldSrc's bounds");
+    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(firstLinePastBounds, 0, firstLinePastBounds + twoCells, gridSize), BSPLayout::GoldSrc, pieces) == ErrorCode::InvalidData && pieces.empty(), "reject a face past GoldSrc's bounds");
+    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(lastLineWithinBounds - twoCells, 0, lastLineWithinBounds, gridSize), BSPLayout::GoldSrc, pieces) == ErrorCode::None && pieces.size() == 2, "cut a face within GoldSrc's bounds");
+
+    //SvEngine's bounds start at the largest coordinate of its maps: it cuts a face past GoldSrc's bounds, such as the
+    //sky and water of Sven Co-op's th_ep3_02, and only stops past its own.
+    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(firstLinePastBounds, 0, firstLinePastBounds + twoCells, gridSize), BSPLayout::SvEngine, pieces) == ErrorCode::None && pieces.size() == 2, "SvEngine cuts a face past GoldSrc's bounds");
+    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(-firstLinePastBounds - twoCells, 0, -firstLinePastBounds, gridSize), BSPLayout::SvEngine, pieces) == ErrorCode::None && pieces.size() == 2, "SvEngine cuts a face past GoldSrc's negative bounds");
+    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(lastLineWithinSvEngineBounds - twoCells, 0, lastLineWithinSvEngineBounds, gridSize), BSPLayout::SvEngine, pieces) == ErrorCode::None && pieces.size() == 2, "SvEngine cuts a face ending at its bounds");
+    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(firstLinePastSvEngineBounds, 0, firstLinePastSvEngineBounds + twoCells, gridSize), BSPLayout::SvEngine, pieces) == ErrorCode::InvalidData && pieces.empty(), "reject a face past SvEngine's bounds");
 }
 
 //The backend sorts using the actual model-bounds center, its affine placement and the recorded camera.
@@ -750,6 +760,41 @@ static void TestBSPSvEngineFloatExtentsRounding()
         truncatedAsset.layout     = BSPLayout::SvEngine;
         Require(ErrorCode::InvalidData == ValidateBSPAsset(truncatedAsset), "truncated SvEngine lighting lump is still rejected");
     }
+}
+
+//A map whose faces all lie past GoldSrc's water bounds: GoldSrc cannot cut its water face, SvEngine builds it.
+static void TestBSPSvEngineWaterPastGoldSrcBounds()
+{
+    using namespace GoldSrcRenderTest;
+
+    //A grid line past GoldSrc's BoundPoly bounds of +-9999, where GoldSrc cuts a face on its edge.
+    constexpr float firstLinePastBounds = 10112;
+    constexpr float quadEnd             = firstLinePastBounds + TestBSPQuadSize;
+    const auto      bindings            = MakeTestBSPBindings(1);
+
+    //The water face is a single piece of one grid cell, drawn as a fan of two triangles.
+    constexpr std::uint32_t pieceIndices = 2 * 3;
+
+    auto lumps = MakeTestBSPLumps();
+
+    CBSPWriter vertices;
+    vertices.Vector(firstLinePastBounds, 0, 0);
+    vertices.Vector(quadEnd, 0, 0);
+    vertices.Vector(quadEnd, TestBSPQuadSize, 0);
+    vertices.Vector(firstLinePastBounds, TestBSPQuadSize, 0);
+    lumps[BSPVertexLump] = std::move(vertices.Bytes());
+
+    const auto goldSrcFile = AssembleTestBSP(lumps);
+    Require(ErrorCode::InvalidData == ValidateBSPAsset(TestBSPAsset(goldSrcFile, bindings)), "GoldSrc cannot cut water past its bounds");
+
+    const auto svEngineFile = AssembleTestBSP(lumps, BSPLayout::SvEngine);
+    auto       asset        = TestBSPAsset(svEngineFile, bindings);
+    asset.layout            = BSPLayout::SvEngine;
+
+    BSPWorld world;
+    Require(ErrorCode::None == ValidateBSPAsset(asset), "accept SvEngine water past GoldSrc's bounds");
+    Require(ErrorCode::None == BuildBSPWorld(asset, world) && world.waterSurfaces.size() == 1, "build the SvEngine water surface");
+    Require(pieceIndices == world.waterSurfaces.front().indexCount, "the SvEngine water surface keeps its piece");
 }
 
 //Every submodel has an entry per face of its range, in order; a drawn face names its surface and gives the lightmap
@@ -1090,6 +1135,7 @@ int main()
     TestBSPCameraDistance();
     TestBSPSurfaceExtentLimit();
     TestBSPSvEngineTextureCoordinates();
+    TestBSPSvEngineWaterPastGoldSrcBounds();
     TestBSPSvEngineFloatExtentsRounding();
     TestBSPEmptyDrawingHull();
     TestBSPFaces();
