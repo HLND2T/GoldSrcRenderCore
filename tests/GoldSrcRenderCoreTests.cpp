@@ -531,11 +531,12 @@ static void TestBSPWaterSubdivision()
     constexpr float marginWidth = gridSize + BSPWaterMinCutMargin;
     constexpr float narrowWidth = marginWidth - 2;
 
-    //The grid lines nearest to GoldSrc's BoundPoly bounds of +-9999, within and past them, and the first past SvEngine's
-    //of +-131072.
-    constexpr float lastLineWithinBounds        = 9984;
-    constexpr float firstLinePastBounds         = 10112;
-    constexpr float firstLinePastSvEngineBounds = 131136;
+    //Grid lines near GoldSrc's BoundPoly bounds of +-9999, within and past them, and near SvEngine's of +-131072: a
+    //face from 10112 is cut on a line at its edge when the bounds start at 9999.
+    constexpr float lastLineWithinBounds         = 9984;
+    constexpr float firstLinePastBounds          = 10112;
+    constexpr float lastLineWithinSvEngineBounds = 131072;
+    constexpr float firstLinePastSvEngineBounds  = 131136;
 
     std::vector<std::vector<Vector3>> pieces;
 
@@ -580,6 +581,7 @@ static void TestBSPWaterSubdivision()
     //sky and water of Sven Co-op's th_ep3_02, and only stops past its own.
     Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(firstLinePastBounds, 0, firstLinePastBounds + twoCells, gridSize), BSPLayout::SvEngine, pieces) == ErrorCode::None && pieces.size() == 2, "SvEngine cuts a face past GoldSrc's bounds");
     Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(-firstLinePastBounds - twoCells, 0, -firstLinePastBounds, gridSize), BSPLayout::SvEngine, pieces) == ErrorCode::None && pieces.size() == 2, "SvEngine cuts a face past GoldSrc's negative bounds");
+    Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(lastLineWithinSvEngineBounds - twoCells, 0, lastLineWithinSvEngineBounds, gridSize), BSPLayout::SvEngine, pieces) == ErrorCode::None && pieces.size() == 2, "SvEngine cuts a face ending at its bounds");
     Require(SubdivideBSPWaterPolygon(MakeWaterRectangle(firstLinePastSvEngineBounds, 0, firstLinePastSvEngineBounds + twoCells, gridSize), BSPLayout::SvEngine, pieces) == ErrorCode::InvalidData && pieces.empty(), "reject a face past SvEngine's bounds");
 }
 
@@ -765,7 +767,7 @@ static void TestBSPSvEngineWaterPastGoldSrcBounds()
 {
     using namespace GoldSrcRenderTest;
 
-    //The first grid line past GoldSrc's BoundPoly bounds of +-9999.
+    //A grid line past GoldSrc's BoundPoly bounds of +-9999, where GoldSrc cuts a face on its edge.
     constexpr float firstLinePastBounds = 10112;
     constexpr float quadEnd             = firstLinePastBounds + TestBSPQuadSize;
     const auto      bindings            = MakeTestBSPBindings(1);

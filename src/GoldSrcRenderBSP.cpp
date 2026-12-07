@@ -686,8 +686,8 @@ static ErrorCode SubdivideWaterPiece(const std::vector<Vector3>& polygon, float 
 
         distances[count] = distances[0];
 
-        //Beyond the bounds BoundPoly starts at a piece is not cut but kept whole on one side, which GoldSrc would cut
-        //again forever.
+        //Past the bounds BoundPoly starts at, the line may fall at a piece's edge: the piece is kept whole on one side,
+        //and GoldSrc would cut it there again forever.
         const bool bSplits = std::any_of(distances.begin(), distances.end(), [](float distance) { return distance > 0; }) &&
             std::any_of(distances.begin(), distances.end(), [](float distance) { return distance < 0; });
 

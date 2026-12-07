@@ -321,9 +321,9 @@ ErrorCode BuildBSPWorld(const BSPAssetView& asset, BSPWorld& world);
 //the first axis whose multiple of BSPWaterSubdivideSize nearest to the middle of the piece lies at least
 //BSPWaterMinCutMargin from both its ends, the front part first. pieces receives the pieces in the order GoldSrc draws
 //them, the reverse of the order they are made. Fails with InvalidData on a piece of more than
-//BSPMaxWaterPieceVertices corners, more than BSPMaxWaterPieces pieces, or a cut that leaves the piece whole: the
-//bounds of a piece start at +-9999 in GoldSrc and at +-131072, the largest coordinate of its maps, in SvEngine (the
-//layout), so GoldSrc never ends cutting pieces beyond them.
+//BSPMaxWaterPieceVertices corners, more than BSPMaxWaterPieces pieces, or a cut that leaves the piece whole, which
+//GoldSrc would repeat forever. Such a cut can only happen to a piece lying past the bounds a piece starts at: +-9999 in
+//GoldSrc and +-131072, the largest coordinate of its maps, in SvEngine (the layout).
 ErrorCode SubdivideBSPWaterPolygon(const std::vector<Vector3>& polygon, BSPLayout layout, std::vector<std::vector<Vector3>>& pieces);
 
 //Entry of BSPWorld::faces for face of the file's face lump in submodel, or null when the submodel does not exist or
