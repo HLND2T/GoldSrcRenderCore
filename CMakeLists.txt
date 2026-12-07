@@ -29,6 +29,19 @@ target_compile_features(GoldSrcRenderCore PUBLIC cxx_std_17)
 target_include_directories(GoldSrcRenderCore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 set_target_properties(GoldSrcRenderCore PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# i386 GCC computes float expressions with the extended precision of x87 and, in C++, by default keeps it across
+# assignments and casts, so a value the code rounds to float could land on the other side of a luxel boundary than on
+# the SSE targets (#11). The standard semantics round there; on targets without excess precision they change nothing.
+set(goldsrc_render_core_float_options)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag(-fexcess-precision=standard GOLDSRCRENDERCORE_HAS_EXCESS_PRECISION_STANDARD)
+  if(GOLDSRCRENDERCORE_HAS_EXCESS_PRECISION_STANDARD)
+    set(goldsrc_render_core_float_options -fexcess-precision=standard)
+  endif()
+endif()
+target_compile_options(GoldSrcRenderCore PRIVATE ${goldsrc_render_core_float_options})
+
 file(GLOB_RECURSE core_headers CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/include/*.hpp"
@@ -54,5 +67,6 @@ if(GOLDSRCRENDERCORE_BUILD_TESTS)
   enable_testing()
   add_executable(goldsrc_render_core_tests tests/GoldSrcRenderCoreTests.cpp)
   target_link_libraries(goldsrc_render_core_tests PRIVATE GoldSrcRenderCoreTestFiles)
+  target_compile_options(goldsrc_render_core_tests PRIVATE ${goldsrc_render_core_float_options})
   add_test(NAME goldsrc_render_core COMMAND goldsrc_render_core_tests)
 endif()
