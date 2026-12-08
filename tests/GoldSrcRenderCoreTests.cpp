@@ -682,8 +682,9 @@ static void TestBSPSurfaceExtentLimit()
 
         //The wall's lightmap is one luxel wider than its extent in luxels.
         BSPWorld   world;
-        const auto IsStretchedWall = [extent](const BSPWorldFace& face) {
-            return face.surface != BSPNoSurface && face.lightmapWidth == extent / luxelSize + 1;
+        const auto width           = extent / luxelSize + 1;
+        const auto IsStretchedWall = [width](const BSPWorldFace& face) {
+            return face.surface != BSPNoSurface && face.lightmapWidth == width;
         };
         Require(extent > maxSurfaceExtent || (ErrorCode::None == BuildBSPWorld(TestBSPAsset(file, bindings), world) && std::any_of(world.faces.begin(), world.faces.end(), IsStretchedWall)),
                 "the world face carries the lightmap width of its extent");
