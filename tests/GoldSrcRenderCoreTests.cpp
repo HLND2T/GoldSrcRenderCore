@@ -679,6 +679,14 @@ static void TestBSPSurfaceExtentLimit()
 
         const auto expected = extent <= maxSurfaceExtent ? ErrorCode::None : ErrorCode::InvalidData;
         Require(expected == ValidateBSPAsset(TestBSPAsset(file, bindings)), extent <= maxSurfaceExtent ? "accept an extent up to SvEngine's limit" : "reject an extent past SvEngine's limit");
+
+        //The wall's lightmap is one luxel wider than its extent in luxels.
+        BSPWorld   world;
+        const auto IsStretchedWall = [extent](const BSPWorldFace& face) {
+            return face.surface != BSPNoSurface && face.lightmapWidth == extent / luxelSize + 1;
+        };
+        Require(extent > maxSurfaceExtent || (ErrorCode::None == BuildBSPWorld(TestBSPAsset(file, bindings), world) && std::any_of(world.faces.begin(), world.faces.end(), IsStretchedWall)),
+                "the world face carries the lightmap width of its extent");
     }
 }
 
@@ -707,6 +715,9 @@ static void TestBSPSvEngineTextureCoordinates()
     Require(tMinimum == world.faces.front().textureMins[1] &&
                 tExtent == (world.lightmapTexcoords[corner].y - world.lightmapTexcoords[first].y) * pageExtent,
             "the face spans 128 texture units at its negative T origin");
+    //Past GoldSrc's initial bound of -99999 for the largest T, only SvEngine's bounds give the face 9 rows.
+    constexpr std::uint32_t luxelSize = 16;
+    Require(static_cast<std::uint32_t>(tExtent) / luxelSize + 1 == world.faces.front().lightmapHeight, "the SvEngine face carries the lightmap height of its extents");
 }
 
 static void TestBSPSvEngineFloatExtentsRounding()
@@ -715,13 +726,14 @@ static void TestBSPSvEngineFloatExtentsRounding()
 
     //At +/-512, 64 * 2^-22 = 2^-16 is below half-ULP(512.0f) = 2^-15: double crosses the 16-texel boundary into 6x5
     //luxels (overflowing floor2's exact 5x5 two-style tail), while float rounds back to +/-512.0f and keeps 5x5.
-    constexpr float        baseOffset     = 448.0f;
-    constexpr float        expectedNegMin = -512.0f;
-    constexpr float        subUlpScale    = 1.0f / 4194304.0f;
-    constexpr float        unitScale      = 1.0f;
-    constexpr std::int32_t expectedExtent = static_cast<std::int32_t>(TestBSPQuadSize);
-    constexpr float        pageExtent     = BSPLightmapPageSize * 16.0f;
-    const auto             bindings       = MakeTestBSPBindings(1);
+    constexpr float         baseOffset     = 448.0f;
+    constexpr float         expectedNegMin = -512.0f;
+    constexpr float         subUlpScale    = 1.0f / 4194304.0f;
+    constexpr float         unitScale      = 1.0f;
+    constexpr std::int32_t  expectedExtent = static_cast<std::int32_t>(TestBSPQuadSize);
+    constexpr float         pageExtent     = BSPLightmapPageSize * 16.0f;
+    constexpr std::uint32_t luxelSize      = 16;
+    const auto              bindings       = MakeTestBSPBindings(1);
 
     struct BoundaryCase
     {
@@ -756,6 +768,7 @@ static void TestBSPSvEngineFloatExtentsRounding()
         const auto  corner  = first + 2;
         Require(static_cast<float>(expectedExtent) == std::fabs(world.lightmapTexcoords[corner].x - world.lightmapTexcoords[first].x) * pageExtent,
                 "SvEngine lightmap span matches the 5x5 float-rounded extents");
+        Require(static_cast<std::uint32_t>(expectedExtent) / luxelSize + 1 == face.lightmapWidth, "the world face carries the 5 luxel width of the float-rounded extents");
 
         lumps[BSPLightingLump].pop_back();
         const auto truncated      = AssembleTestBSP(lumps, BSPLayout::SvEngine);

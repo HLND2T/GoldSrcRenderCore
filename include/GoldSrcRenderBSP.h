@@ -189,7 +189,10 @@ struct BSPWaterGroup
 
 //A face of a submodel, as what is drawn over it, such as decals, needs it: the surface built from it, or BSPNoSurface
 //for faces that are not drawn as surfaces (sky, degenerate and water faces), and for a surface the texinfo
-//axes and lightmap placement that give its lightmap coordinates (see GetBSPFaceLightmapTexcoord). waterSurface is the
+//axes and lightmap placement that give its lightmap coordinates (see GetBSPFaceLightmapTexcoord). lightmapWidth and
+//lightmapHeight are the size in luxels of a surface's lightmap, from its extents as the layout's engine computes them
+//(GoldSrc's CalcSurfaceExtents, with SvEngine's wider initial bounds in that layout); a surface without lightmap, such
+//as a TEX_SPECIAL one, has a size but no placement in a page. waterSurface is the
 //entry of BSPWorld::waterSurfaces built from a water face, or BSPNoSurface. The normal and texture axes are those of
 //the face's vertices, for every face: only the normal turns around for the back of a plane. Texture axes retain the
 //texinfo UV directions and handedness, independently of the face side.
@@ -201,6 +204,8 @@ struct BSPWorldFace
     std::int32_t  textureMins[BSPTextureAxes]{};
     std::uint32_t lightmapX{};
     std::uint32_t lightmapY{};
+    std::uint32_t lightmapWidth{};
+    std::uint32_t lightmapHeight{};
     Vector3       normal;
     Vector3       sTangent;
     Vector3       tTangent;

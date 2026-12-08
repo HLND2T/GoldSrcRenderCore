@@ -1769,9 +1769,11 @@ ErrorCode BuildBSPWorld(const BSPAssetView& asset, BSPWorld& world)
         auto& submodel = world.submodels[pending.submodel];
         auto& entry    = world.faces[submodel.firstFaceEntry + (pending.face - submodel.firstFace)];
 
-        entry.surface   = surface;
-        entry.lightmapX = pending.lightmapX;
-        entry.lightmapY = pending.lightmapY;
+        entry.surface        = surface;
+        entry.lightmapX      = pending.lightmapX;
+        entry.lightmapY      = pending.lightmapY;
+        entry.lightmapWidth  = pending.extents.LuxelWidth();
+        entry.lightmapHeight = pending.extents.LuxelHeight();
         std::memcpy(entry.vectors, texInfo.vectors, sizeof(entry.vectors));
         std::memcpy(entry.textureMins, pending.extents.textureMins, sizeof(entry.textureMins));
 
