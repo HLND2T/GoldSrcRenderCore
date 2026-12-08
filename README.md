@@ -1,8 +1,9 @@
 # GoldSrcRenderCore
 
 Backend-neutral CPU reading of GoldSrc assets: the BSP30 (and Blue Shift) world format and studio models (MDL
-version 10). The library validates files, builds the geometry, lightmaps, texture groups and visibility of a map,
-builds studio models with their skins and textures, and defines the plain-data asset types that callers pass in.
+version 10) with their material files. The library validates files, builds the geometry, lightmaps, texture groups and
+visibility of a map, builds studio models with their skins, textures and default pose skeleton, reads their material
+files, and defines the plain-data asset types that callers pass in.
 
 It depends on the C++17 standard library only: no engine, graphics API, Windows or third-party code.
 
@@ -15,7 +16,8 @@ It depends on the C++17 standard library only: no engine, graphics API, Windows 
 | `GoldSrcRenderMDLTypes.h` | `StudioShadingParams`, `StudioShadingOverrides`, `StudioMaterial`, `MDLAssetView` |
 | `GoldSrcRenderAssetUtil.h` | Asset limits, bounded readers and `ValidateBSPAsset` / `ValidateMDLAsset` |
 | `GoldSrcRenderBSP.h` | `ValidateBSPFile`, `BuildBSPWorld`, texture animation and scrolling, leaves, visible leaves and surfaces |
-| `GoldSrcRenderMDL.h` | `ValidateMDLFile`, `ValidateMDLTextureFile`, `BuildMDLModel`, `ResolveMDLTexture`, `ParseMDLPackedTextureName` |
+| `GoldSrcRenderMDL.h` | `ValidateMDLFile`, `ValidateMDLTextureFile`, `BuildMDLModel`, `ResolveMDLTexture`, `ParseMDLPackedTextureName`; the default pose skeleton with bind and inverse bind matrices (`BuildMDLSkeleton`) and its signature (`SerializeMDLSkeletonSignature`), texture pixels and palettes (`ReadMDLTextureImage`) and the named records of an asset (`ReadMDLNamedRecords`) |
+| `GoldSrcRenderStudioMaterialFile.h` | The material file of a studio model, `<model>_external.txt`: `ParseStudioMaterialFile` reads its entities as GoldSrc does, `ApplyStudioMaterialFile` resolves its textures, model flags, bones and shading against an MDL asset, and `ListStudioMaterialImagePaths` gives the paths of the images it names |
 
 The `*View` types borrow their arrays and strings for the duration of a call. Every type that crosses a module
 boundary is standard layout and trivially copyable (checked with `static_assert`): these types are also part of

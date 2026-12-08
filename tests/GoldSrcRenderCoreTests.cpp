@@ -1,19 +1,22 @@
 #include "GoldSrcRenderBSPTestFile.h"
 #include "GoldSrcRenderMDLTestFile.h"
 #include "GoldSrcRenderCoreTestUtil.h"
+#include "GoldSrcRenderStudioMaterialFile.h"
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <string>
 #include <vector>
 
-//BSP and MDL reading of GoldSrcRenderCore on generated test files, without any bridge.
+//BSP, MDL and material file reading of GoldSrcRenderCore on generated test files, without any bridge.
 using namespace GoldSrcRender;
 using namespace GoldSrcRenderTest;
 
@@ -984,6 +987,8 @@ static void TestMDLBuild()
     Require(model.bodyParts.size() == TestMDLBodyPartCount, "bodyparts");
     Require(model.bodyParts[0].firstSubmodel == 0 && model.bodyParts[0].submodelCount == TestMDLBodySubmodels, "body submodels");
     Require(model.bodyParts[1].firstSubmodel == TestMDLBodySubmodels && model.bodyParts[1].submodelCount == TestMDLHeadSubmodels, "head submodels");
+    Require(model.bodyParts[0].name == "body" && model.bodyParts[0].base == TestMDLBodyBase, "body name and base");
+    Require(model.bodyParts[1].name == "head" && model.bodyParts[1].base == TestMDLHeadBase, "head name and base");
 
     Require(model.submodels.size() == TestMDLSubmodelCount && model.submodels[0].name == "main" && model.submodels[2].name == "head", "submodel names");
     Require(model.submodels[0].firstMesh == 0 && model.submodels[0].meshCount == 2, "main meshes");
@@ -1126,6 +1131,788 @@ static void TestMDLPackedTextureNames()
     Require(ParseMDLPackedTextureName("Packed_").count == 0 && ParseMDLPackedTextureName("Packed_D").count == 0, "incomplete parts");
 }
 
+//Axes and matrix layout of the skeleton tests (see Matrix4: row-major, translation in the last column).
+constexpr std::size_t TestAxisCount         = 3;
+constexpr std::size_t TestAxisX             = 0;
+constexpr std::size_t TestAxisY             = 1;
+constexpr std::size_t TestAxisZ             = 2;
+constexpr std::size_t TestMatrixDimension   = 4;
+constexpr std::size_t TestTranslationColumn = 3;
+constexpr std::size_t TestLastRow           = 3;
+
+static float MatrixValue(const Matrix4& matrix, std::size_t row, std::size_t column)
+{
+    return matrix.values[row * TestMatrixDimension + column];
+}
+
+//A rigid transform in double precision, for the oracle of the skeleton tests: rotation rows and translation.
+struct TestTransform
+{
+    std::array<std::array<double, TestAxisCount>, TestAxisCount> rotation{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+    std::array<double, TestAxisCount>                            translation{};
+};
+
+static TestTransform MultiplyTransforms(const TestTransform& a, const TestTransform& b)
+{
+    TestTransform product;
+
+    for (std::size_t row = 0; row < TestAxisCount; ++row)
+    {
+        product.translation[row] = a.translation[row];
+
+        for (std::size_t column = 0; column < TestAxisCount; ++column)
+        {
+            product.rotation[row][column] = 0;
+
+            for (std::size_t i = 0; i < TestAxisCount; ++i)
+                product.rotation[row][column] += a.rotation[row][i] * b.rotation[i][column];
+
+            product.translation[row] += a.rotation[row][column] * b.translation[column];
+        }
+    }
+
+    return product;
+}
+
+//The rotation about one axis (0 x, 1 y, 2 z) by angle radians.
+static TestTransform MakeAxisRotation(std::size_t axis, double angle)
+{
+    const auto first  = (axis + 1) % TestAxisCount;
+    const auto second = (axis + 2) % TestAxisCount;
+
+    TestTransform rotation;
+    rotation.rotation[first][first]   = std::cos(angle);
+    rotation.rotation[first][second]  = -std::sin(angle);
+    rotation.rotation[second][first]  = std::sin(angle);
+    rotation.rotation[second][second] = std::cos(angle);
+
+    return rotation;
+}
+
+//A bone's local transform as GoldSrc defines it, built from Euler rotations rather than the quaternion the library uses:
+//translation, then Rz(z) * Ry(y) * Rx(x).
+static TestTransform MakeOracleBoneTransform(const Vector3& position, const Vector3& rotation)
+{
+    auto transform        = MultiplyTransforms(MultiplyTransforms(MakeAxisRotation(TestAxisZ, rotation.z), MakeAxisRotation(TestAxisY, rotation.y)), MakeAxisRotation(TestAxisX, rotation.x));
+    transform.translation = {position.x, position.y, position.z};
+
+    return transform;
+}
+
+static std::array<double, TestAxisCount> TransformPoint(const Matrix4& matrix, const std::array<double, TestAxisCount>& point)
+{
+    std::array<double, TestAxisCount> result{};
+
+    for (std::size_t row = 0; row < TestAxisCount; ++row)
+    {
+        result[row] = MatrixValue(matrix, row, TestTranslationColumn);
+
+        for (std::size_t column = 0; column < TestAxisCount; ++column)
+            result[row] += MatrixValue(matrix, row, column) * point[column];
+    }
+
+    return result;
+}
+
+static std::array<double, TestAxisCount> TransformPoint(const TestTransform& transform, const std::array<double, TestAxisCount>& point)
+{
+    std::array<double, TestAxisCount> result = transform.translation;
+
+    for (std::size_t row = 0; row < TestAxisCount; ++row)
+    {
+        for (std::size_t column = 0; column < TestAxisCount; ++column)
+            result[row] += transform.rotation[row][column] * point[column];
+    }
+
+    return result;
+}
+
+static std::array<double, TestAxisCount> RotateVector(const TestTransform& transform, const std::array<double, TestAxisCount>& vector)
+{
+    std::array<double, TestAxisCount> result{};
+
+    for (std::size_t row = 0; row < TestAxisCount; ++row)
+    {
+        for (std::size_t column = 0; column < TestAxisCount; ++column)
+            result[row] += transform.rotation[row][column] * vector[column];
+    }
+
+    return result;
+}
+
+static std::array<double, TestAxisCount> RotateVector(const Matrix4& matrix, const std::array<double, TestAxisCount>& vector)
+{
+    std::array<double, TestAxisCount> result{};
+
+    for (std::size_t row = 0; row < TestAxisCount; ++row)
+    {
+        for (std::size_t column = 0; column < TestAxisCount; ++column)
+            result[row] += MatrixValue(matrix, row, column) * vector[column];
+    }
+
+    return result;
+}
+
+static double Distance(const std::array<double, TestAxisCount>& a, const std::array<double, TestAxisCount>& b)
+{
+    return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+}
+
+static double Dot(const std::array<double, TestAxisCount>& a, const std::array<double, TestAxisCount>& b)
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+static std::array<double, TestAxisCount> Normalize(const std::array<double, TestAxisCount>& vector)
+{
+    const auto length = std::sqrt(Dot(vector, vector));
+
+    return {vector[0] / length, vector[1] / length, vector[2] / length};
+}
+
+static std::array<double, TestAxisCount> ToArray(const Vector3& vector)
+{
+    return {vector.x, vector.y, vector.z};
+}
+
+//The issue's tolerances: positions within 1e-4 units, relative to their size beyond one unit, and normals within a dot
+//product of 0.99999.
+constexpr double TestPositionTolerance = 1e-4;
+constexpr double TestNormalMinDot      = 0.99999;
+
+static bool SamePosition(const std::array<double, TestAxisCount>& expected, const std::array<double, TestAxisCount>& actual)
+{
+    return Distance(expected, actual) <= TestPositionTolerance * std::max(1.0, std::sqrt(Dot(expected, expected)));
+}
+
+static bool SameMatrix(const TestTransform& expected, const Matrix4& actual)
+{
+    for (std::size_t row = 0; row < TestAxisCount; ++row)
+    {
+        for (std::size_t column = 0; column < TestAxisCount; ++column)
+        {
+            if (std::abs(expected.rotation[row][column] - MatrixValue(actual, row, column)) > TestPositionTolerance)
+                return false;
+        }
+
+        if (std::abs(expected.translation[row] - MatrixValue(actual, row, TestTranslationColumn)) > TestPositionTolerance)
+            return false;
+    }
+
+    const std::array<float, TestMatrixDimension> lastRow = {0, 0, 0, 1};
+
+    return std::equal(lastRow.begin(), lastRow.end(), actual.values.begin() + TestLastRow * TestMatrixDimension);
+}
+
+//A skeleton with two roots, three levels under the first and non-zero default values everywhere:
+//  0 pelvis (root), 1 spine (0), 2 head (1), 3 arm (1), 4 prop (root).
+static const std::vector<TestMDLBone> s_TestSkeletonBones = {
+    {"pelvis", -1, {1, 2, 3}, {0.1f, 0.2f, 0.3f}},
+    {"spine", 0, {4, -5, 6}, {-0.3f, 0.5f, 0.7f}},
+    {"head", 1, {0, 0, 8}, {1.2f, -0.4f, 2.5f}},
+    {"arm", 1, {-3, 2, 1}, {0, 1.5f, -0.9f}},
+    {"prop", -1, {10, 0, -2}, {3.0f, 0, 0}},
+};
+
+//The model space transforms of the test skeleton, chained by the oracle.
+static std::vector<TestTransform> MakeOracleBindTransforms(const std::vector<TestMDLBone>& bones)
+{
+    std::vector<TestTransform> transforms;
+
+    for (const auto& bone : bones)
+    {
+        const auto local = MakeOracleBoneTransform(bone.position, bone.rotation);
+
+        transforms.push_back(bone.parent < 0 ? local : MultiplyTransforms(transforms[static_cast<std::size_t>(bone.parent)], local));
+    }
+
+    return transforms;
+}
+
+//BuildMDLSkeleton chains the default values of the bones into bind matrices that an independent oracle reproduces,
+//with their inverses, and rejects what cannot be chained.
+static void TestMDLSkeleton()
+{
+    const auto file = MakeTestMDLSkeleton(s_TestSkeletonBones);
+
+    MDLSkeleton skeleton;
+    Require(BuildMDLSkeleton(TestMDLAsset(file), skeleton) == ErrorCode::None, "build the test skeleton");
+    Require(skeleton.bones.size() == s_TestSkeletonBones.size(), "one bone per file bone");
+
+    const auto oracle = MakeOracleBindTransforms(s_TestSkeletonBones);
+
+    for (std::size_t i = 0; i < skeleton.bones.size(); ++i)
+    {
+        const auto& bone     = skeleton.bones[i];
+        const auto& expected = s_TestSkeletonBones[i];
+
+        Require(bone.name == expected.szName && bone.parent == expected.parent, "bone name and parent");
+        Require(bone.position.x == expected.position.x && bone.position.z == expected.position.z && bone.rotation.y == expected.rotation.y, "default values as stored");
+        Require(SameMatrix(oracle[i], bone.bindMatrix), "bind matrix of the oracle");
+
+        //The inverse takes the bone's model space position back to its own origin and axes.
+        const std::array<double, TestAxisCount> origin = {0, 0, 0};
+        const std::array<double, TestAxisCount> axis   = {1, 0, 0};
+
+        Require(SamePosition(origin, TransformPoint(bone.inverseBindMatrix, TransformPoint(bone.bindMatrix, origin))), "inverse bind of the origin");
+        Require(SamePosition(axis, TransformPoint(bone.inverseBindMatrix, TransformPoint(bone.bindMatrix, axis))), "inverse bind of an axis");
+    }
+
+    //The asset's bone flags replace the file's.
+    std::vector<std::uint32_t> flags(s_TestSkeletonBones.size());
+    flags[2] = MDLBoneLowerBody;
+
+    auto flagged          = TestMDLAsset(file);
+    flagged.pBoneFlags    = flags.data();
+    flagged.boneFlagCount = static_cast<std::uint32_t>(flags.size());
+
+    MDLSkeleton flaggedSkeleton;
+    Require(BuildMDLSkeleton(flagged, flaggedSkeleton) == ErrorCode::None && flaggedSkeleton.bones[2].flags == MDLBoneLowerBody, "asset bone flags");
+    Require(skeleton.bones[2].flags == 0, "file bone flags");
+
+    //A parent after its child, a bone that is its own parent and a cycle cannot be chained in file order.
+    const auto RequireRejected = [](std::vector<TestMDLBone> bones, const char* pMessage) {
+        MDLSkeleton rejected;
+        Require(BuildMDLSkeleton(TestMDLAsset(MakeTestMDLSkeleton(bones)), rejected) == ErrorCode::InvalidData && rejected.bones.empty(), pMessage);
+    };
+
+    auto later      = s_TestSkeletonBones;
+    later[1].parent = 3;
+    RequireRejected(later, "parent after its child");
+
+    auto self      = s_TestSkeletonBones;
+    self[2].parent = 2;
+    RequireRejected(self, "bone that is its own parent");
+
+    auto cycle      = s_TestSkeletonBones;
+    cycle[0].parent = 1;
+    RequireRejected(cycle, "cycle of bones");
+
+    //ValidateMDLFile, which GoldSrc's loader matches, still accepts the order.
+    const auto laterFile = MakeTestMDLSkeleton(later);
+    Require(ValidateMDLFile(laterFile.data(), static_cast<std::uint32_t>(laterFile.size())) == ErrorCode::None, "the loader accepts any parent order");
+
+    auto nan          = s_TestSkeletonBones;
+    nan[3].rotation.y = std::numeric_limits<float>::quiet_NaN();
+    RequireRejected(nan, "rotation not a number");
+
+    auto infinite          = s_TestSkeletonBones;
+    infinite[0].position.x = std::numeric_limits<float>::infinity();
+    RequireRejected(infinite, "infinite position");
+
+    //Translations that overflow when chained.
+    auto overflow = s_TestSkeletonBones;
+    for (auto& bone : overflow)
+        bone.position = {std::numeric_limits<float>::max(), 0, 0};
+    for (auto& bone : overflow)
+        bone.rotation = {};
+    RequireRejected(overflow, "bind matrix overflow");
+
+    //A finite bind matrix whose inverse overflows: its rotation adds both translation axes into one.
+    constexpr float QuarterTurn = 0.78539816f;
+
+    const std::vector<TestMDLBone> inverseOverflow = {{"root", -1, {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), 0}, {0, 0, QuarterTurn}}};
+    RequireRejected(inverseOverflow, "inverse bind matrix overflow");
+
+    //An invalid file builds nothing.
+    auto truncated = file;
+    truncated.pop_back();
+    Require(BuildMDLSkeleton(TestMDLAsset(truncated), skeleton) == ErrorCode::InvalidData && skeleton.bones.empty(), "an invalid file builds no skeleton");
+}
+
+static std::uint32_t ReadSignatureUInt32(const std::vector<std::uint8_t>& bytes, std::size_t offset)
+{
+    std::uint32_t value = 0;
+
+    for (std::size_t i = 0; i < sizeof(value); ++i)
+        value |= static_cast<std::uint32_t>(bytes[offset + i]) << (i * CHAR_BIT);
+
+    return value;
+}
+
+//The skeleton signature is a versioned little endian serialization of the structure and default values only.
+static void TestMDLSkeletonSignature()
+{
+    const auto file = MakeTestMDLSkeleton(s_TestSkeletonBones);
+
+    MDLSkeleton skeleton;
+    Require(BuildMDLSkeleton(TestMDLAsset(file), skeleton) == ErrorCode::None, "build the signed skeleton");
+
+    const auto signature = SerializeMDLSkeletonSignature(skeleton);
+
+    constexpr std::size_t FieldBytes = sizeof(std::uint32_t);
+    constexpr std::size_t ValueBytes = 2 * TestAxisCount * FieldBytes;
+
+    Require(ReadSignatureUInt32(signature, 0) == MDLSkeletonSignatureVersion && ReadSignatureUInt32(signature, FieldBytes) == s_TestSkeletonBones.size(), "signature version and bone count");
+
+    //The first bone, after the version and count: its name's length and bytes, its parent and the bits of its default
+    //values.
+    const auto        firstBone = 2 * FieldBytes;
+    const std::string name      = s_TestSkeletonBones[0].szName;
+    const auto        parent    = firstBone + FieldBytes + name.size();
+
+    Require(ReadSignatureUInt32(signature, firstBone) == name.size() && std::equal(name.begin(), name.end(), signature.begin() + firstBone + FieldBytes), "signature name");
+    Require(static_cast<std::int32_t>(ReadSignatureUInt32(signature, parent)) == -1, "signature parent of a root");
+
+    std::uint32_t positionBits;
+    std::memcpy(&positionBits, &s_TestSkeletonBones[0].position.x, sizeof(positionBits));
+    Require(ReadSignatureUInt32(signature, parent + FieldBytes) == positionBits, "signature position bits");
+
+    std::size_t expected = firstBone;
+    for (const auto& bone : s_TestSkeletonBones)
+        expected += FieldBytes + std::strlen(bone.szName) + FieldBytes + ValueBytes;
+    Require(signature.size() == expected, "signature size");
+
+    //Flags do not change it; default values and names do.
+    std::vector<std::uint32_t> flags(s_TestSkeletonBones.size(), MDLBoneLowerBody);
+
+    auto flagged          = TestMDLAsset(file);
+    flagged.pBoneFlags    = flags.data();
+    flagged.boneFlagCount = static_cast<std::uint32_t>(flags.size());
+
+    MDLSkeleton flaggedSkeleton;
+    Require(BuildMDLSkeleton(flagged, flaggedSkeleton) == ErrorCode::None && SerializeMDLSkeletonSignature(flaggedSkeleton) == signature, "flags leave the signature");
+
+    auto moved          = s_TestSkeletonBones;
+    moved[4].rotation.x = 3.0001f;
+    MDLSkeleton movedSkeleton;
+    Require(BuildMDLSkeleton(TestMDLAsset(MakeTestMDLSkeleton(moved)), movedSkeleton) == ErrorCode::None && SerializeMDLSkeletonSignature(movedSkeleton) != signature, "default values change the signature");
+
+    auto renamed      = s_TestSkeletonBones;
+    renamed[1].szName = "spine1";
+    MDLSkeleton renamedSkeleton;
+    Require(BuildMDLSkeleton(TestMDLAsset(MakeTestMDLSkeleton(renamed)), renamedSkeleton) == ErrorCode::None && SerializeMDLSkeletonSignature(renamedSkeleton) != signature, "names change the signature");
+
+    //Parents do, written for every bone: the arm moved from the spine to the pelvis.
+    constexpr std::size_t ArmBone = 3;
+
+    auto reparented            = s_TestSkeletonBones;
+    reparented[ArmBone].parent = 0;
+    MDLSkeleton reparentedSkeleton;
+    Require(BuildMDLSkeleton(TestMDLAsset(MakeTestMDLSkeleton(reparented)), reparentedSkeleton) == ErrorCode::None, "build the reparented skeleton");
+
+    std::size_t armParent = firstBone;
+    for (std::size_t i = 0; i < ArmBone; ++i)
+        armParent += FieldBytes + std::strlen(s_TestSkeletonBones[i].szName) + FieldBytes + ValueBytes;
+    armParent += FieldBytes + std::strlen(s_TestSkeletonBones[ArmBone].szName);
+
+    const auto reparentedSignature = SerializeMDLSkeletonSignature(reparentedSkeleton);
+    Require(ReadSignatureUInt32(signature, armParent) == static_cast<std::uint32_t>(s_TestSkeletonBones[ArmBone].parent), "signature parent of a child");
+    Require(ReadSignatureUInt32(reparentedSignature, armParent) == 0 && reparentedSignature != signature, "parents change the signature");
+}
+
+//Sets the default values of bone of a test model.
+static void PatchTestBoneValues(TestMDLFile& file, std::uint32_t bone, const Vector3& position, const Vector3& rotation)
+{
+    auto offset = file.bones + bone * TestMDLBoneBytes + TestMDLBoneValueOffset;
+
+    for (const auto value : {position.x, position.y, position.z, rotation.x, rotation.y, rotation.z})
+    {
+        std::uint32_t bits;
+        std::memcpy(&bits, &value, sizeof(bits));
+
+        PatchUInt32(file.bytes, offset, bits);
+        offset += sizeof(bits);
+    }
+}
+
+//Random poses of the equivalence test: how many, and the range of their angles and translations.
+constexpr std::uint32_t TestPoseCount          = 16;
+constexpr double        TestPoseMaxAngle       = 3.14159265358979323846;
+constexpr double        TestPoseMaxTranslation = 64;
+constexpr std::uint32_t TestPoseSeed           = 2270;
+
+//The contract of a converted model: a vertex stored in model space as its bone's bind matrix times its file position,
+//then skinned with a pose's bone matrix times the bone's inverse bind matrix, lands where GoldSrc draws the file
+//position with that pose; a normal likewise with its own bone's rotation, which may differ from the vertex's bone.
+static void TestMDLBindPoseEquivalence()
+{
+    auto file = MakeTestMDL();
+    PatchTestBoneValues(file, 0, {1, 2, 3}, {0.4f, -0.2f, 1.1f});
+    PatchTestBoneValues(file, 1, {-2, 5, 0.5f}, {-1.3f, 0.6f, 0.2f});
+
+    //The main submodel's normals take the other bone than their vertices.
+    for (std::uint32_t i = 0; i < TestMDLMainVertices; ++i)
+        file.bytes[file.mainNormalBones + i] = static_cast<std::uint8_t>(TestMDLBoneCount - 1 - file.bytes[file.mainVertexBones + i]);
+
+    const auto asset = TestMDLAsset(file.bytes);
+
+    MDLModel    model;
+    MDLSkeleton skeleton;
+    Require(BuildMDLModel(asset, model) == ErrorCode::None && BuildMDLSkeleton(asset, skeleton) == ErrorCode::None, "build the posed model");
+
+    const bool bSplitBones = std::any_of(model.vertices.begin(), model.vertices.end(), [](const MDLVertex& vertex) { return vertex.positionBone != vertex.normalBone; });
+    Require(bSplitBones, "normals with their own bones");
+
+    std::mt19937                           random(TestPoseSeed);
+    std::uniform_real_distribution<double> angle(-TestPoseMaxAngle, TestPoseMaxAngle);
+    std::uniform_real_distribution<double> translation(-TestPoseMaxTranslation, TestPoseMaxTranslation);
+
+    for (std::uint32_t pose = 0; pose < TestPoseCount; ++pose)
+    {
+        //A pose chains random local transforms as GoldSrc chains animated bones.
+        std::vector<TestTransform> bones;
+
+        for (const auto& bone : skeleton.bones)
+        {
+            auto local        = MultiplyTransforms(MultiplyTransforms(MakeAxisRotation(TestAxisZ, angle(random)), MakeAxisRotation(TestAxisY, angle(random))), MakeAxisRotation(TestAxisX, angle(random)));
+            local.translation = {translation(random), translation(random), translation(random)};
+
+            bones.push_back(bone.parent < 0 ? local : MultiplyTransforms(bones[static_cast<std::size_t>(bone.parent)], local));
+        }
+
+        for (const auto& vertex : model.vertices)
+        {
+            const auto& positionBone = skeleton.bones[vertex.positionBone];
+            const auto& normalBone   = skeleton.bones[vertex.normalBone];
+
+            //What the file gives GoldSrc's renderer.
+            const auto drawnPosition = TransformPoint(bones[vertex.positionBone], ToArray(vertex.position));
+            const auto drawnNormal   = Normalize(RotateVector(bones[vertex.normalBone], ToArray(vertex.normal)));
+
+            //What a converted file stores, as floats, and its skinning.
+            const auto storedPosition = TransformPoint(positionBone.bindMatrix, ToArray(vertex.position));
+            const auto storedNormal   = RotateVector(normalBone.bindMatrix, ToArray(vertex.normal));
+
+            const std::array<double, TestAxisCount> floatPosition = {static_cast<float>(storedPosition[0]), static_cast<float>(storedPosition[1]), static_cast<float>(storedPosition[2])};
+            const std::array<double, TestAxisCount> floatNormal   = {static_cast<float>(storedNormal[0]), static_cast<float>(storedNormal[1]), static_cast<float>(storedNormal[2])};
+
+            const auto skinnedPosition = TransformPoint(bones[vertex.positionBone], TransformPoint(positionBone.inverseBindMatrix, floatPosition));
+            const auto skinnedNormal   = Normalize(RotateVector(bones[vertex.normalBone], RotateVector(normalBone.inverseBindMatrix, floatNormal)));
+
+            Require(SamePosition(drawnPosition, skinnedPosition), "skinned position of the converted vertex");
+            Require(Dot(drawnNormal, skinnedNormal) >= TestNormalMinDot, "skinned normal of the converted vertex");
+        }
+    }
+}
+
+//ReadMDLTextureImage reads a texture's palette indices and palette from the texture header, the T.mdl's when it has one.
+static void TestMDLTextureImage()
+{
+    auto file = MakeTestMDL();
+
+    constexpr std::uint32_t PixelCount   = TestMDLTextureSize * TestMDLTextureSize;
+    constexpr std::uint8_t  LastIndex    = 255;
+    const auto              secondPixels = file.textureData + PixelCount + TestMDLPaletteBytes;
+
+    for (std::uint32_t i = 0; i < PixelCount; ++i)
+        file.bytes[secondPixels + i] = static_cast<std::uint8_t>(i);
+
+    file.bytes[secondPixels + PixelCount - 1] = LastIndex;
+
+    const std::array<std::uint8_t, MDLPaletteColorBytes> firstColor = {10, 20, 30};
+    const std::array<std::uint8_t, MDLPaletteColorBytes> lastColor  = {200, 0, 255};
+
+    std::copy(firstColor.begin(), firstColor.end(), file.bytes.begin() + secondPixels + PixelCount);
+    std::copy(lastColor.begin(), lastColor.end(), file.bytes.begin() + secondPixels + PixelCount + MDLPaletteBytes - lastColor.size());
+
+    MDLTextureImage image;
+    Require(ReadMDLTextureImage(TestMDLAsset(file.bytes), 1, image) == ErrorCode::None, "read a texture image");
+    Require(image.width == TestMDLTextureSize && image.height == TestMDLTextureSize && image.indices.size() == PixelCount, "texture image size");
+    Require(image.indices[1] == 1 && image.indices[PixelCount - 1] == LastIndex, "texture image indices as stored");
+    Require(std::equal(firstColor.begin(), firstColor.end(), image.palette.begin()) && std::equal(lastColor.begin(), lastColor.end(), image.palette.end() - lastColor.size()), "texture image palette");
+
+    Require(ReadMDLTextureImage(TestMDLAsset(file.bytes), TestMDLTextureCount, image) == ErrorCode::InvalidData && image.indices.empty(), "texture out of range");
+
+    //A model without textures has none, unless its T.mdl gives them.
+    const auto textureless = MakeTestMDL(TestMDLParts::Model);
+    auto       textures    = MakeTestMDL(TestMDLParts::Textures);
+
+    Require(ReadMDLTextureImage(TestMDLAsset(textureless.bytes), 0, image) == ErrorCode::InvalidData, "model without textures");
+
+    textures.bytes[textures.textureData] = LastIndex;
+
+    auto split             = TestMDLAsset(textureless.bytes);
+    split.pTextureFile     = textures.bytes.data();
+    split.textureFileBytes = static_cast<std::uint32_t>(textures.bytes.size());
+
+    Require(ReadMDLTextureImage(split, 0, image) == ErrorCode::None && image.indices[0] == LastIndex, "texture image of the T.mdl");
+}
+
+//ReadMDLNamedRecords reads the names and flags the files store, not the asset's.
+static void TestMDLNamedRecords()
+{
+    auto file = MakeTestMDL();
+    PatchUInt32(file.bytes, file.bones + TestMDLBoneBytes + TestMDLBoneFlagsOffset, MDLBoneLowerBody);
+
+    const std::array<std::uint32_t, TestMDLBoneCount> assetFlags = {MDLBoneLowerBody, MDLBoneLowerBody};
+
+    auto asset            = TestMDLAsset(file.bytes);
+    asset.extraModelFlags = MDLModelOutline;
+    asset.pBoneFlags      = assetFlags.data();
+    asset.boneFlagCount   = TestMDLBoneCount;
+
+    MDLNamedRecords records;
+    Require(ReadMDLNamedRecords(asset, records) == ErrorCode::None, "read named records");
+    Require(records.flags == 0 && records.boneNames == std::vector<std::string>{"root", "child"}, "model flags and bone names");
+    Require(records.boneFlags == std::vector<std::uint32_t>{0, MDLBoneLowerBody}, "bone flags of the file");
+    Require(records.textures.size() == TestMDLTextureCount && records.textures[1].name == "Packed_D0_N1", "texture names");
+
+    //Every reader checks the asset's bindings before reading them: a binding count without bindings is invalid.
+    auto unbound         = TestMDLAsset(file.bytes);
+    unbound.textureCount = 1;
+
+    MDLModel        model;
+    MDLSkeleton     skeleton;
+    MDLTextureImage image;
+    Require(ReadMDLNamedRecords(unbound, records) == ErrorCode::InvalidData && BuildMDLModel(unbound, model) == ErrorCode::InvalidData, "named records and model without bindings");
+    Require(BuildMDLSkeleton(unbound, skeleton) == ErrorCode::InvalidData && ReadMDLTextureImage(unbound, 0, image) == ErrorCode::InvalidData, "skeleton and texture image without bindings");
+}
+
+//A material file setting every kind of record of the test model, with values that do not parse.
+static const char* const s_TestMaterialFile = R"(// A comment, then the textures.
+{
+"classname" "studio_texture"
+"basetexture" "skin_a"
+"flags" "STUDIO_NF_FULLBRIGHT"
+"flags" "-STUDIO_NF_FULLBRIGHT"
+"replacetexture" "models/test/skin_a_hd"
+"normaltexture" "normal.png"
+"replacescale" "2"
+"base_specular" "0.5 3"
+}
+{
+"classname" "studio_texture"
+"basetexture" "*"
+"flags" "STUDIO_NF_NOMIPS"
+"speculartexture" "spec"
+"replacescale" "1 -2"
+}
+{ "classname" "studio_efx" "flags" "FMODEL_OUTLINE" }
+{ "classname" "studio_efx" "flags" "-FMODEL_ROCKET" }
+{ "classname" "studio_celshade_control" "outline_size" "1.5" "rimlight_color" "255 510 -10" "celshade_midpoint" "bad" }
+{ "classname" "studio_bone" "name" "child" "flags" "STUDIO_BF_LOWERBODY" }
+{ "classname" "studio_bone" "index" "0x0" "flags" "STUDIO_BF_LOWERBODY" }
+{ "classname" "studio_bone" "name" "missing" "flags" "STUDIO_BF_LOWERBODY" }
+{ "classname" "studio_bone" "index" "5" }
+{ "classname" "studio_sequence" "name" "run" "flags" "STUDIO_SF_HIDE_LOWERBODY" }
+{ "classname" "studio_lowerbody_control" "model_scale" "0.8" "model_origin" "1 2 3" "duck_model_origin" "1 2" }
+)";
+
+static bool HasDiagnostic(const std::vector<StudioMaterialDiagnostic>& diagnostics, StudioMaterialIssue issue, const std::string& key)
+{
+    return std::any_of(diagnostics.begin(), diagnostics.end(), [&](const StudioMaterialDiagnostic& diagnostic) { return diagnostic.issue == issue && diagnostic.key == key; });
+}
+
+//ParseStudioMaterialFile reads every record of a material file as GoldSrc's material loader reads its entities.
+static void TestStudioMaterialFileParse()
+{
+    StudioMaterialFile file;
+    Require(ParseStudioMaterialFile(s_TestMaterialFile, file) == ErrorCode::None, "parse the test material file");
+
+    Require(file.textures.size() == 2, "texture records");
+
+    const auto& skin = file.textures[0];
+    Require(skin.baseTexture == "skin_a", "base texture");
+
+    //GoldSrc applies the flags of an entity from its last to its first.
+    const std::vector<std::string> flags = {"-STUDIO_NF_FULLBRIGHT", "STUDIO_NF_FULLBRIGHT"};
+    Require(skin.flags == flags, "texture flags, the last first");
+
+    const auto ImageIndex = [](StudioMaterialImage kind) {
+        return static_cast<std::size_t>(kind);
+    };
+    Require(skin.images[ImageIndex(StudioMaterialImage::Replace)] == "models/test/skin_a_hd" && skin.images[ImageIndex(StudioMaterialImage::Normal)] == "normal.png", "texture images");
+    Require(skin.images[ImageIndex(StudioMaterialImage::Parallax)].empty() && skin.images[ImageIndex(StudioMaterialImage::Specular)].empty(), "images not named");
+    Require(skin.bReplaceScale && skin.replaceScale.x == 2 && skin.replaceScale.y == 2, "one replace scale for both axes");
+    Require(skin.bBaseSpecular && skin.baseSpecular.x == 0.5f && skin.baseSpecular.y == 3, "base specular");
+
+    const auto& every = file.textures[1];
+    Require(every.baseTexture == "*" && every.replaceScale.x == 1 && every.replaceScale.y == -2 && !every.bBaseSpecular, "second texture record");
+
+    Require(file.modelFlags == std::vector<std::string>{"FMODEL_OUTLINE", "-FMODEL_ROCKET"}, "model flags in file order");
+
+    const auto outlineBit = 1u << static_cast<std::uint32_t>(StudioShadingParam::OutlineSize);
+    const auto colorBit   = 1u << static_cast<std::uint32_t>(StudioShadingParam::RimlightColor);
+    Require(file.shading.mask == (outlineBit | colorBit) && file.shading.values.outlineSize == 1.5f, "shading parameters that parse");
+    Require(file.shading.values.rimlightColor.x == 1 && file.shading.values.rimlightColor.y == 1 && file.shading.values.rimlightColor.z == 0, "colors clamped and normalized");
+
+    Require(file.bones.size() == 4 && file.bones[0].name == "child" && file.bones[1].index == "0x0" && file.bones[3].flags.empty(), "bone records");
+    Require(file.sequences.size() == 1 && file.sequences[0].flags == "STUDIO_SF_HIDE_LOWERBODY", "sequence records");
+
+    //i386 GCC compares a literal with its excess precision, so the scale, which a float does not hold exactly, is
+    //compared as a float variable.
+    constexpr float LowerBodyScale = 0.8f;
+    Require(file.lowerBody.bScale && file.lowerBody.scale == LowerBodyScale && file.lowerBody.bOrigin && file.lowerBody.origin.z == 3 && !file.lowerBody.bDuckOrigin, "lower body control");
+
+    Require(file.diagnostics.size() == 2, "a diagnostic per value that does not parse");
+    Require(HasDiagnostic(file.diagnostics, StudioMaterialIssue::InvalidValue, "celshade_midpoint") && HasDiagnostic(file.diagnostics, StudioMaterialIssue::InvalidValue, "duck_model_origin"), "values that do not parse");
+}
+
+//The entity syntax of GoldSrc's entity parser, with its quirks.
+static void TestStudioMaterialFileSyntax()
+{
+    StudioMaterialFile file;
+
+    //A key given twice keeps its last value, spaces ending a key are dropped, and a pair whose value is the classname is
+    //dropped.
+    Require(ParseStudioMaterialFile(R"({ "classname" "studio_texture" "basetexture" "a" "basetexture  " "skin_a" })", file) == ErrorCode::None && file.textures[0].baseTexture == "skin_a", "last value of a key");
+    Require(ParseStudioMaterialFile(R"({ "classname" "studio_texture" "basetexture" "studio_texture" })", file) == ErrorCode::None && file.textures.empty(), "value equal to the classname");
+    Require(HasDiagnostic(file.diagnostics, StudioMaterialIssue::MissingBaseTexture, "basetexture"), "texture record without base texture");
+
+    //Bare tokens end at spaces and at the single character tokens, which are tokens of their own.
+    Require(ParseStudioMaterialFile("{ classname studio_efx flags FMODEL_GIB,x }", file) == ErrorCode::None && file.modelFlags == std::vector<std::string>{"FMODEL_GIB"}, "bare tokens");
+
+    //An entity without classname is skipped; the classname may follow other keys.
+    Require(ParseStudioMaterialFile(R"({ "flags" "FMODEL_ROCKET" } { "flags" "FMODEL_GIB" "classname" "studio_efx" })", file) == ErrorCode::None, "entity without classname");
+    Require(file.modelFlags == std::vector<std::string>{"FMODEL_GIB"} && HasDiagnostic(file.diagnostics, StudioMaterialIssue::MissingClassname, ""), "skipped entity");
+
+    //Comments run to the end of their line.
+    Require(ParseStudioMaterialFile("// { \"classname\" \"studio_efx\" }\n{ \"classname\" \"studio_efx\" // \"flags\" \"x\"\n\"flags\" \"EF_GIB\" }", file) == ErrorCode::None && file.modelFlags == std::vector<std::string>{"EF_GIB"}, "comments");
+
+    //A later classname key with another value decides what the entity sets.
+    Require(ParseStudioMaterialFile("{ classname ignored classname studio_efx flags EF_GIB }", file) == ErrorCode::None && file.modelFlags == std::vector<std::string>{"EF_GIB"}, "second classname");
+
+    //A syntax error leaves the whole file out, entities before it too.
+    const auto RequireRejected = [](const char* szText, StudioMaterialIssue issue, const char* pMessage) {
+        StudioMaterialFile rejected;
+        Require(ParseStudioMaterialFile(szText, rejected) == ErrorCode::InvalidData && rejected.modelFlags.empty() && rejected.diagnostics.size() == 1 && rejected.diagnostics[0].issue == issue, pMessage);
+    };
+
+    RequireRejected(R"({ "classname" "studio_efx" "flags" "EF_GIB" } "classname")", StudioMaterialIssue::UnexpectedToken, "token outside an entity");
+    RequireRejected(R"({ "classname" "studio_efx" "flags" "EF_GIB" } { "classname" "studio_efx" "flags" "EF_GIB")", StudioMaterialIssue::MissingClosingBrace, "file ending before a key");
+    RequireRejected(R"({ "classname" "studio_efx" "flags" "EF_GIB" } { "classname" "studio_efx" "flags")", StudioMaterialIssue::MissingClosingBrace, "file ending before a value");
+    RequireRejected(R"({ "classname" "studio_efx" "flags" })", StudioMaterialIssue::MissingValue, "key without value");
+
+    Require(ParseStudioMaterialFile(nullptr, file) == ErrorCode::InvalidData, "no text");
+    Require(ParseStudioMaterialFile("", file) == ErrorCode::None && file.textures.empty(), "empty text");
+}
+
+//ApplyStudioMaterialFile resolves the records against the test model as GoldSrc's material loader does.
+static void TestStudioMaterialFileApply()
+{
+    StudioMaterialFile file;
+    Require(ParseStudioMaterialFile(s_TestMaterialFile, file) == ErrorCode::None, "parse the material file to apply");
+
+    const auto test = MakeTestMDL();
+
+    StudioMaterialFileModel model;
+    Require(ApplyStudioMaterialFile(file, TestMDLAsset(test.bytes), model) == ErrorCode::None, "apply the material file");
+
+    Require(model.textures.size() == TestMDLTextureCount, "both textures named");
+
+    const auto ImageRequests = [](const StudioMaterialFileTexture& texture, StudioMaterialImage kind) -> const std::vector<StudioMaterialFileImage>& {
+        return texture.images[static_cast<std::size_t>(kind)];
+    };
+    const auto& skin = model.textures[0];
+
+    //Clearing then setting full bright leaves it set; the "*" record adds no mipmaps to both textures.
+    Require(skin.textureIndex == 0 && skin.flags == (MDLTextureFullbright | MDLTextureNoMips), "first texture flags");
+    const auto& replace  = ImageRequests(skin, StudioMaterialImage::Replace);
+    const auto& specular = ImageRequests(skin, StudioMaterialImage::Specular);
+    Require(replace.size() == 1 && replace[0].value == "models/test/skin_a_hd" && replace[0].bMipmap, "image mipmapped when named");
+    Require(specular.size() == 1 && specular[0].value == "spec" && !specular[0].bMipmap, "image not mipmapped after no mipmaps");
+    Require(skin.replaceScale.x == 1 && skin.replaceScale.y == -2 && skin.bBaseSpecular && skin.baseSpecular.y == 3, "later scale, earlier base specular");
+
+    const auto& packed = model.textures[1];
+    Require(packed.textureIndex == 1 && packed.flags == (MDLTextureChrome | MDLTextureNoMips) && ImageRequests(packed, StudioMaterialImage::Replace).empty(), "second texture");
+
+    Require(model.extraModelFlags == MDLModelOutline, "model flags added");
+    Require(model.shading.mask == file.shading.mask, "shading parameters");
+    Require(model.boneFlags == std::vector<std::uint32_t>{MDLBoneLowerBody, MDLBoneLowerBody}, "bone flags by name and index");
+    Require(HasDiagnostic(model.diagnostics, StudioMaterialIssue::UnknownName, "name") && HasDiagnostic(model.diagnostics, StudioMaterialIssue::UnknownIndex, "index"), "bones not found");
+
+    //Texture names are case sensitive, as are flags.
+    StudioMaterialFile cased;
+    Require(ParseStudioMaterialFile(R"({ "classname" "studio_texture" "basetexture" "SKIN_A" } { "classname" "studio_efx" "flags" "fmodel_outline" })", cased) == ErrorCode::None, "parse cased names");
+    Require(ApplyStudioMaterialFile(cased, TestMDLAsset(test.bytes), model) == ErrorCode::None && model.textures.empty() && model.extraModelFlags == 0, "names are case sensitive");
+
+    //Every request of an image is kept, in file order, for the caller to use the last one that loads.
+    StudioMaterialFile requests;
+    Require(ParseStudioMaterialFile(R"({ "classname" "studio_texture" "basetexture" "skin_a" "replacetexture" "good" } { "classname" "studio_texture" "basetexture" "skin_a" "flags" "STUDIO_NF_NOMIPS" "replacetexture" "missing" })", requests) == ErrorCode::None, "parse image requests");
+    Require(ApplyStudioMaterialFile(requests, TestMDLAsset(test.bytes), model) == ErrorCode::None && model.textures.size() == 1, "apply image requests");
+
+    const auto& requested = ImageRequests(model.textures[0], StudioMaterialImage::Replace);
+    Require(requested.size() == 2 && requested[0].value == "good" && requested[0].bMipmap && requested[1].value == "missing" && !requested[1].bMipmap, "image requests in file order");
+
+    //The file cannot clear the model flags of the main file.
+    auto outlined = test.bytes;
+    PatchUInt32(outlined, TestMDLFlagsOffset, MDLModelOutline);
+
+    StudioMaterialFile cleared;
+    Require(ParseStudioMaterialFile(R"({ "classname" "studio_efx" "flags" "-FMODEL_OUTLINE" })", cleared) == ErrorCode::None, "parse a cleared model flag");
+    Require(ApplyStudioMaterialFile(cleared, TestMDLAsset(outlined), model) == ErrorCode::None && model.extraModelFlags == 0, "model flags of the main file kept");
+    Require(ApplyStudioMaterialFile(file, TestMDLAsset(outlined), model) == ErrorCode::None && model.extraModelFlags == 0, "model flags of the main file not added again");
+
+    //Values that are not finite, which GoldSrc's renderer rejects, reject the whole result.
+    StudioMaterialFile infinite;
+    Require(ParseStudioMaterialFile(R"({ "classname" "studio_celshade_control" "outline_size" "inf" })", infinite) == ErrorCode::None, "parse an infinite value");
+    Require(ApplyStudioMaterialFile(infinite, TestMDLAsset(test.bytes), model) == ErrorCode::InvalidData && model.textures.empty() && model.shading.mask == 0, "infinite shading parameter");
+
+    StudioMaterialFile infiniteScale;
+    Require(ParseStudioMaterialFile(R"({ "classname" "studio_texture" "basetexture" "skin_a" "replacescale" "inf" })", infiniteScale) == ErrorCode::None, "parse an infinite scale");
+    Require(ApplyStudioMaterialFile(infiniteScale, TestMDLAsset(test.bytes), model) == ErrorCode::InvalidData && model.textures.empty(), "infinite replace scale");
+
+    //A model without textures has nothing to name, unless its T.mdl gives the textures.
+    const auto textureless = MakeTestMDL(TestMDLParts::Model);
+    const auto textures    = MakeTestMDL(TestMDLParts::Textures);
+
+    Require(ApplyStudioMaterialFile(file, TestMDLAsset(textureless.bytes), model) == ErrorCode::None && model.textures.empty(), "model without textures");
+    Require(HasDiagnostic(model.diagnostics, StudioMaterialIssue::NoTextures, "basetexture"), "texture records of a model without textures");
+
+    auto split             = TestMDLAsset(textureless.bytes);
+    split.pTextureFile     = textures.bytes.data();
+    split.textureFileBytes = static_cast<std::uint32_t>(textures.bytes.size());
+
+    Require(ApplyStudioMaterialFile(file, split, model) == ErrorCode::None && model.textures.size() == TestMDLTextureCount, "textures of the T.mdl");
+
+    auto invalid = test.bytes;
+    invalid.pop_back();
+    Require(ApplyStudioMaterialFile(file, TestMDLAsset(invalid), model) == ErrorCode::InvalidData && model.textures.empty(), "invalid model");
+}
+
+//Records found by name, else by index as GoldSrc's Q_atoi reads it.
+static void TestStudioMaterialRecords()
+{
+    const std::vector<std::string> names = {"idle", "run", "jump"};
+
+    std::vector<StudioMaterialDiagnostic> diagnostics;
+
+    const auto FindRecord = [&](const char* szName, const char* szIndex) {
+        return ResolveStudioMaterialRecord({szName, szIndex, {}}, "studio_sequence", names, diagnostics);
+    };
+
+    Require(FindRecord("run", "0") == 1, "name before index");
+    Require(FindRecord("", "2") == 2 && FindRecord("", "0x2") == 2 && FindRecord("", "1abc") == 1, "decimal and hexadecimal indices");
+    Require(diagnostics.empty(), "records found");
+
+    Require(FindRecord("walk", "") == -1 && HasDiagnostic(diagnostics, StudioMaterialIssue::UnknownName, "name"), "unknown name");
+    Require(FindRecord("", "-1") == -1 && FindRecord("", "3") == -1 && HasDiagnostic(diagnostics, StudioMaterialIssue::UnknownIndex, "index"), "index out of range");
+    Require(FindRecord("", "") == -1 && diagnostics.size() == 3, "no record named, nothing reported");
+
+    //Q_atoi's quirks: an uppercase hexadecimal prefix, a character's code, and numbers wrapping around at 32 bits.
+    Require(FindRecord("", "0X1") == 1 && FindRecord("", "'\x02") == 2, "uppercase hexadecimal prefix and character code");
+    Require(FindRecord("", "-2147483648") == -1 && FindRecord("", "4294967297") == 1, "numbers wrapping around");
+
+    std::uint32_t flags = 0;
+    ApplyStudioMaterialFlag(StudioMaterialFlagKind::Sequence, "STUDIO_SF_HIDE_LOWERBODY", flags);
+    Require(flags == MDLSequenceHideLowerBody, "sequence flag set");
+    ApplyStudioMaterialFlag(StudioMaterialFlagKind::Sequence, "-STUDIO_SF_HIDE_LOWERBODY", flags);
+    ApplyStudioMaterialFlag(StudioMaterialFlagKind::Sequence, "-", flags);
+    Require(flags == 0, "sequence flag cleared");
+}
+
+//Values of keys, and the paths of the images.
+static void TestStudioMaterialValues()
+{
+    std::array<float, StudioMaterialMaxValues> values{};
+
+    Require(ParseStudioMaterialValues("1.5", 1, false, values.data()) && values[0] == 1.5f, "one value");
+    Require(!ParseStudioMaterialValues("1 2", 1, false, values.data()) && values[0] == 1.5f, "more values than expected");
+    Require(!ParseStudioMaterialValues("1 2 3 4", StudioMaterialMaxValues + 1, false, values.data()), "more values than any key has");
+    Require(ParseStudioMaterialValues("255 0 -1", 3, true, values.data()) && values[0] == 1 && values[1] == 0 && values[2] == 0, "colors");
+
+    const auto ListPaths = [](const char* szValue) {
+        return ListStudioMaterialImagePaths(szValue);
+    };
+
+    Require(ListPaths("models/player/hd") == std::vector<std::string>{"models/player/hd.tga", "gfx/models/player/hd.tga"}, "models path without extension");
+    Require(ListPaths("MODELS\\x.bmp") == std::vector<std::string>{"MODELS\\x.bmp", "gfx/MODELS\\x.bmp"}, "models path with extension");
+    Require(ListPaths("modelsx/a") == std::vector<std::string>{"gfx/modelsx/a.tga"}, "not a models path");
+    Require(ListPaths("dir.v/a") == std::vector<std::string>{"gfx/dir.v/a"}, "extension as GoldSrc finds it");
+    Require(ListPaths("dir./a") == std::vector<std::string>{"gfx/dir./a.tga"} && ListPaths("a.") == std::vector<std::string>{"gfx/a..tga"}, "dots that start no extension");
+}
+
 int main()
 {
     TestBSPWorldBuild();
@@ -1144,8 +1931,18 @@ int main()
     TestMDLBuild();
     TestMDLTextureResolve();
     TestMDLPackedTextureNames();
+    TestMDLSkeleton();
+    TestMDLSkeletonSignature();
+    TestMDLBindPoseEquivalence();
+    TestMDLTextureImage();
+    TestMDLNamedRecords();
+    TestStudioMaterialFileParse();
+    TestStudioMaterialFileSyntax();
+    TestStudioMaterialFileApply();
+    TestStudioMaterialRecords();
+    TestStudioMaterialValues();
 
-    std::cout << "GoldSrcRenderCore BSP and MDL tests passed\n";
+    std::cout << "GoldSrcRenderCore BSP, MDL and material file tests passed\n";
 
     return EXIT_SUCCESS;
 }

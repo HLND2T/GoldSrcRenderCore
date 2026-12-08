@@ -116,9 +116,6 @@ ErrorCode ValidateMDLAsset(const MDLAssetView& asset)
     if (!ValidIdentifier(asset.szIdentifier))
         return ErrorCode::InvalidData;
 
-    if (asset.textureCount > MaxTableEntries || !ValidArray(asset.pTextures, asset.textureCount))
-        return ErrorCode::InvalidData;
-
     return ValidateMDLAssetFiles(asset);
 }
 } // namespace GoldSrcRender

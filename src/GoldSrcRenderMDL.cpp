@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bitset>
 #include <cctype>
+#include <climits>
 #include <cmath>
 #include <cstring>
 
@@ -27,9 +28,11 @@ constexpr std::uint32_t MDLBoneBytes                = 112;
 constexpr std::uint32_t MDLBoneNameBytes            = 32;
 constexpr std::uint32_t MDLBoneParentOffset         = 32;
 constexpr std::uint32_t MDLBoneFlagsOffset          = 36;
+constexpr std::uint32_t MDLBoneValueOffset          = 64;
 constexpr std::uint32_t MDLBodyPartBytes            = 76;
 constexpr std::uint32_t MDLBodyPartNameBytes        = 64;
 constexpr std::uint32_t MDLBodyPartModelCountOffset = 64;
+constexpr std::uint32_t MDLBodyPartBaseOffset       = 68;
 constexpr std::uint32_t MDLBodyPartModelIndexOffset = 72;
 constexpr std::uint32_t MDLTextureBytes             = 80;
 constexpr std::uint32_t MDLTextureNameBytes         = 64;
@@ -53,7 +56,6 @@ constexpr std::uint32_t MDLMeshSkinRefOffset        = 8;
 constexpr std::uint32_t MDLVectorBytes              = 12;
 constexpr std::uint32_t MDLBoneInfoBytes            = 1;
 constexpr std::uint32_t MDLSkinRefBytes             = 2;
-constexpr std::uint32_t MDLPaletteBytes             = 768;
 constexpr std::int32_t  MDLNoParentBone             = -1;
 
 //A triangle command starts with its point count, negative for a fan, zero ending the mesh; every point holds its vertex
@@ -72,6 +74,13 @@ constexpr std::size_t   MDLPackedPrefixLength    = 7;
 constexpr std::size_t   MDLPackedFirstPartOffset = 6;
 constexpr std::size_t   MDLPackedPartLength      = 3;
 constexpr std::uint32_t MDLPackedMaxParts        = 4;
+
+//Bone matrices (see MDLBone): the rows and columns of a Matrix4 and of its rotation part, and the half angles of
+//GoldSrc's AngleQuaternion.
+constexpr std::uint32_t MDLMatrixDimension         = 4;
+constexpr std::uint32_t MDLMatrixRotationDimension = 3;
+constexpr std::uint32_t MDLMatrixTranslationColumn = 3;
+constexpr double        MDLQuaternionHalfAngle     = 0.5;
 
 static std::int16_t ReadInt16(const std::uint8_t* pBytes, std::size_t offset)
 {
@@ -423,12 +432,16 @@ bool ValidStudioShadingParams(const StudioShadingParams& params)
     return bValidScalars && bValidVectors && bValidArray(params.celshadeSpecular) && bValidArray(params.hairSpecularNoise) && bValidArray(params.hairSpecularNoise2);
 }
 
+//The file holding the texture header of an asset: its T.mdl when it has one, otherwise its main file.
+static const std::uint8_t* GetMDLTextureHeader(const MDLAssetView& asset)
+{
+    return asset.textureFileBytes ? asset.pTextureFile : asset.pFile;
+}
+
 //Texture count of the texture header of a validated asset.
 static std::uint32_t CountMDLHeaderTextures(const MDLAssetView& asset)
 {
-    const auto pHeader = asset.textureFileBytes ? asset.pTextureFile : asset.pFile;
-
-    return static_cast<std::uint32_t>(ReadInt32(pHeader, MDLTextureCountOffset));
+    return static_cast<std::uint32_t>(ReadInt32(GetMDLTextureHeader(asset), MDLTextureCountOffset));
 }
 
 ErrorCode ValidateMDLAssetFiles(const MDLAssetView& asset)
@@ -447,6 +460,9 @@ ErrorCode ValidateMDLAssetFiles(const MDLAssetView& asset)
         if (!Succeeded(code))
             return code;
     }
+
+    if (asset.textureCount > MaxTableEntries || !ValidArray(asset.pTextures, asset.textureCount))
+        return ErrorCode::InvalidData;
 
     const auto textureCount = CountMDLHeaderTextures(asset);
 
@@ -509,7 +525,7 @@ ErrorCode ValidateMDLSubmodelReference(const MDLAssetView& asset, std::uint32_t 
     if (subModel >= static_cast<std::uint32_t>(std::max(ReadInt32(asset.pFile, record + MDLBodyPartModelCountOffset), 0)))
         return ErrorCode::InvalidData;
 
-    const auto pHeader     = asset.textureFileBytes ? asset.pTextureFile : asset.pFile;
+    const auto pHeader     = GetMDLTextureHeader(asset);
     const auto headerBytes = asset.textureFileBytes ? asset.textureFileBytes : asset.fileBytes;
 
     if (!ValidMDLHeader(pHeader, headerBytes))
@@ -534,9 +550,26 @@ MDLRecordingMetadata ReadMDLRecordingMetadata(const MDLAssetView& asset)
     const auto bodyPartCount = ReadInt32(asset.pFile, MDLBodyPartCountOffset);
     for (std::int32_t i = 0; i < bodyPartCount; ++i)
         metadata.bodySubmodels.push_back(static_cast<std::uint32_t>(ReadInt32(asset.pFile, bodyParts + i * MDLBodyPartBytes + MDLBodyPartModelCountOffset)));
-    const auto pHeader    = asset.textureFileBytes ? asset.pTextureFile : asset.pFile;
+    const auto pHeader    = GetMDLTextureHeader(asset);
     metadata.textureCount = static_cast<std::uint32_t>(ReadInt32(pHeader, MDLTextureCountOffset));
     return metadata;
+}
+
+//The flags of every bone of a validated asset: the asset's when it has them, otherwise the main file's.
+static std::vector<std::uint32_t> ReadMDLBoneFlags(const MDLAssetView& asset)
+{
+    if (asset.boneFlagCount)
+        return std::vector<std::uint32_t>(asset.pBoneFlags, asset.pBoneFlags + asset.boneFlagCount);
+
+    const auto boneCount = static_cast<std::uint32_t>(ReadInt32(asset.pFile, MDLBoneCountOffset));
+    const auto bones     = static_cast<std::size_t>(ReadInt32(asset.pFile, MDLBoneIndexOffset));
+
+    std::vector<std::uint32_t> flags;
+
+    for (std::uint32_t i = 0; i < boneCount; ++i)
+        flags.push_back(ReadUInt32(asset.pFile, bones + std::size_t(i) * MDLBoneBytes + MDLBoneFlagsOffset));
+
+    return flags;
 }
 
 //Appends the triangles of a mesh's commands to model, as GoldSrc draws them: fans around their first point and strips
@@ -621,11 +654,13 @@ static void BuildMDLSubmodel(const std::uint8_t* pFile, std::size_t record, MDLM
     model.submodels.push_back(std::move(submodel));
 }
 
-//The textures and skin table of a validated texture header.
-static void BuildMDLTextureHeader(const std::uint8_t* pHeader, MDLModel& model)
+//The textures of a validated texture header.
+static std::vector<MDLTexture> ReadMDLTextures(const std::uint8_t* pHeader)
 {
     const auto textureCount = static_cast<std::uint32_t>(ReadInt32(pHeader, MDLTextureCountOffset));
     const auto textures     = static_cast<std::size_t>(ReadInt32(pHeader, MDLTextureIndexOffset));
+
+    std::vector<MDLTexture> read;
 
     for (std::uint32_t i = 0; i < textureCount; ++i)
     {
@@ -637,8 +672,18 @@ static void BuildMDLTextureHeader(const std::uint8_t* pHeader, MDLModel& model)
         texture.width  = ReadUInt32(pHeader, record + MDLTextureWidthOffset);
         texture.height = ReadUInt32(pHeader, record + MDLTextureHeightOffset);
 
-        model.textures.push_back(std::move(texture));
+        read.push_back(std::move(texture));
     }
+
+    return read;
+}
+
+//The textures and skin table of a validated texture header.
+static void BuildMDLTextureHeader(const std::uint8_t* pHeader, MDLModel& model)
+{
+    const auto textures = ReadInt32(pHeader, MDLTextureIndexOffset);
+
+    model.textures = ReadMDLTextures(pHeader);
 
     //GoldSrc reads skins only from a header with a texture table and a skin table.
     const auto skinRefs = ReadInt32(pHeader, MDLSkinIndexOffset);
@@ -667,18 +712,7 @@ ErrorCode BuildMDLModel(const MDLAssetView& asset, MDLModel& model)
 
     model.flags     = ReadUInt32(pFile, MDLFlagsOffset) | asset.extraModelFlags;
     model.boneCount = static_cast<std::uint32_t>(ReadInt32(pFile, MDLBoneCountOffset));
-
-    if (asset.boneFlagCount)
-    {
-        model.boneFlags.assign(asset.pBoneFlags, asset.pBoneFlags + asset.boneFlagCount);
-    }
-    else
-    {
-        const auto bones = static_cast<std::size_t>(ReadInt32(pFile, MDLBoneIndexOffset));
-
-        for (std::uint32_t i = 0; i < model.boneCount; ++i)
-            model.boneFlags.push_back(ReadUInt32(pFile, bones + std::size_t(i) * MDLBoneBytes + MDLBoneFlagsOffset));
-    }
+    model.boneFlags = ReadMDLBoneFlags(asset);
 
     const auto bodyPartCount = static_cast<std::uint32_t>(ReadInt32(pFile, MDLBodyPartCountOffset));
     const auto bodyParts     = static_cast<std::size_t>(ReadInt32(pFile, MDLBodyPartIndexOffset));
@@ -689,6 +723,8 @@ ErrorCode BuildMDLModel(const MDLAssetView& asset, MDLModel& model)
         const auto submodels = static_cast<std::size_t>(ReadInt32(pFile, record + MDLBodyPartModelIndexOffset));
 
         MDLBodyPart bodyPart;
+        bodyPart.name          = ReadName(pFile, record, MDLBodyPartNameBytes);
+        bodyPart.base          = ReadInt32(pFile, record + MDLBodyPartBaseOffset);
         bodyPart.firstSubmodel = static_cast<std::uint32_t>(model.submodels.size());
         bodyPart.submodelCount = static_cast<std::uint32_t>(ReadInt32(pFile, record + MDLBodyPartModelCountOffset));
 
@@ -698,7 +734,7 @@ ErrorCode BuildMDLModel(const MDLAssetView& asset, MDLModel& model)
         model.bodyParts.push_back(bodyPart);
     }
 
-    BuildMDLTextureHeader(asset.textureFileBytes ? asset.pTextureFile : pFile, model);
+    BuildMDLTextureHeader(GetMDLTextureHeader(asset), model);
 
     return ErrorCode::None;
 }
@@ -761,5 +797,258 @@ MDLPackedTexture ParseMDLPackedTextureName(const std::string& name)
     }
 
     return packed;
+}
+
+//Element (row, column) of a matrix, to write and to read.
+static float& MatrixElement(Matrix4& matrix, std::uint32_t row, std::uint32_t column)
+{
+    return matrix.values[row * MDLMatrixDimension + column];
+}
+
+static float MatrixElement(const Matrix4& matrix, std::uint32_t row, std::uint32_t column)
+{
+    return matrix.values[row * MDLMatrixDimension + column];
+}
+
+static bool ValidMatrix(const Matrix4& matrix)
+{
+    return std::all_of(matrix.values.begin(), matrix.values.end(), [](float value) { return std::isfinite(value); });
+}
+
+//The rotation and translation of a bone's default values, as GoldSrc's AngleQuaternion and QuaternionMatrix make them:
+//the unit quaternion of Rz(z) * Ry(y) * Rx(x), then its rotation matrix.
+static Matrix4 MakeMDLBoneMatrix(const Vector3& position, const Vector3& rotation)
+{
+    const auto sr = std::sin(rotation.x * MDLQuaternionHalfAngle);
+    const auto cr = std::cos(rotation.x * MDLQuaternionHalfAngle);
+    const auto sp = std::sin(rotation.y * MDLQuaternionHalfAngle);
+    const auto cp = std::cos(rotation.y * MDLQuaternionHalfAngle);
+    const auto sy = std::sin(rotation.z * MDLQuaternionHalfAngle);
+    const auto cy = std::cos(rotation.z * MDLQuaternionHalfAngle);
+
+    const auto x = sr * cp * cy - cr * sp * sy;
+    const auto y = cr * sp * cy + sr * cp * sy;
+    const auto z = cr * cp * sy - sr * sp * cy;
+    const auto w = cr * cp * cy + sr * sp * sy;
+
+    Matrix4 matrix;
+    MatrixElement(matrix, 0, 0) = static_cast<float>(1 - 2 * (y * y + z * z));
+    MatrixElement(matrix, 0, 1) = static_cast<float>(2 * (x * y - w * z));
+    MatrixElement(matrix, 0, 2) = static_cast<float>(2 * (x * z + w * y));
+    MatrixElement(matrix, 1, 0) = static_cast<float>(2 * (x * y + w * z));
+    MatrixElement(matrix, 1, 1) = static_cast<float>(1 - 2 * (x * x + z * z));
+    MatrixElement(matrix, 1, 2) = static_cast<float>(2 * (y * z - w * x));
+    MatrixElement(matrix, 2, 0) = static_cast<float>(2 * (x * z - w * y));
+    MatrixElement(matrix, 2, 1) = static_cast<float>(2 * (y * z + w * x));
+    MatrixElement(matrix, 2, 2) = static_cast<float>(1 - 2 * (x * x + y * y));
+
+    MatrixElement(matrix, 0, MDLMatrixTranslationColumn) = position.x;
+    MatrixElement(matrix, 1, MDLMatrixTranslationColumn) = position.y;
+    MatrixElement(matrix, 2, MDLMatrixTranslationColumn) = position.z;
+
+    return matrix;
+}
+
+//a * b of two rigid matrices, as GoldSrc's ConcatTransforms chains a bone to its parent.
+static Matrix4 MultiplyRigidMatrices(const Matrix4& a, const Matrix4& b)
+{
+    Matrix4 product;
+
+    for (std::uint32_t row = 0; row < MDLMatrixRotationDimension; ++row)
+    {
+        for (std::uint32_t column = 0; column < MDLMatrixDimension; ++column)
+        {
+            double value = column == MDLMatrixTranslationColumn ? MatrixElement(a, row, MDLMatrixTranslationColumn) : 0;
+
+            for (std::uint32_t i = 0; i < MDLMatrixRotationDimension; ++i)
+                value += double(MatrixElement(a, row, i)) * MatrixElement(b, i, column);
+
+            MatrixElement(product, row, column) = static_cast<float>(value);
+        }
+    }
+
+    return product;
+}
+
+//The inverse of a rigid matrix: its rotation transposed, and its translation rotated back and negated.
+static Matrix4 InvertRigidMatrix(const Matrix4& matrix)
+{
+    Matrix4 inverse;
+
+    for (std::uint32_t row = 0; row < MDLMatrixRotationDimension; ++row)
+    {
+        double translation = 0;
+
+        for (std::uint32_t i = 0; i < MDLMatrixRotationDimension; ++i)
+        {
+            MatrixElement(inverse, row, i) = MatrixElement(matrix, i, row);
+            translation -= double(MatrixElement(matrix, i, row)) * MatrixElement(matrix, i, MDLMatrixTranslationColumn);
+        }
+
+        MatrixElement(inverse, row, MDLMatrixTranslationColumn) = static_cast<float>(translation);
+    }
+
+    return inverse;
+}
+
+//Reads each bone in file order and chains it to its parent, which comes first: its local matrix from its default values,
+//its bind matrix as its parent's times the local one, then the inverse. Both matrices must stay finite.
+ErrorCode BuildMDLSkeleton(const MDLAssetView& asset, MDLSkeleton& skeleton)
+{
+    skeleton = {};
+
+    const auto code = ValidateMDLAssetFiles(asset);
+    if (!Succeeded(code))
+        return code;
+
+    const auto pFile     = asset.pFile;
+    const auto boneCount = ReadInt32(pFile, MDLBoneCountOffset);
+    const auto bones     = static_cast<std::size_t>(ReadInt32(pFile, MDLBoneIndexOffset));
+    const auto flags     = ReadMDLBoneFlags(asset);
+
+    MDLSkeleton built;
+
+    for (std::int32_t i = 0; i < boneCount; ++i)
+    {
+        const auto record = bones + static_cast<std::size_t>(i) * MDLBoneBytes;
+
+        MDLBone bone;
+        bone.name     = ReadName(pFile, record, MDLBoneNameBytes);
+        bone.parent   = ReadInt32(pFile, record + MDLBoneParentOffset);
+        bone.flags    = flags[static_cast<std::size_t>(i)];
+        bone.position = ReadVector(pFile, record + MDLBoneValueOffset);
+        bone.rotation = ReadVector(pFile, record + MDLBoneValueOffset + MDLVectorBytes);
+
+        //GoldSrc chains the bones in file order, so a parent after its child would chain the child to a matrix not yet
+        //computed. bone.parent is signed: a root's is -1.
+        const bool bParentFirst    = bone.parent < i;
+        const bool bFiniteDefaults = ValidVector(bone.position) && ValidVector(bone.rotation);
+
+        if (!bParentFirst || !bFiniteDefaults)
+            return ErrorCode::InvalidData;
+
+        const auto local = MakeMDLBoneMatrix(bone.position, bone.rotation);
+
+        if (bone.parent == MDLNoParentBone)
+        {
+            bone.bindMatrix = local;
+        }
+        else
+        {
+            const auto& parent = built.bones[static_cast<std::size_t>(bone.parent)];
+
+            bone.bindMatrix = MultiplyRigidMatrices(parent.bindMatrix, local);
+        }
+
+        bone.inverseBindMatrix = InvertRigidMatrix(bone.bindMatrix);
+
+        //Finite values chain into rigid matrices, which always have an inverse, unless a translation overflows, which
+        //rotating it back for the inverse can do too.
+        const bool bFiniteMatrices = ValidMatrix(bone.bindMatrix) && ValidMatrix(bone.inverseBindMatrix);
+
+        if (!bFiniteMatrices)
+            return ErrorCode::InvalidData;
+
+        built.bones.push_back(std::move(bone));
+    }
+
+    skeleton = std::move(built);
+
+    return ErrorCode::None;
+}
+
+static void AppendUInt32(std::vector<std::uint8_t>& bytes, std::uint32_t value)
+{
+    for (std::uint32_t i = 0; i < sizeof(value); ++i)
+        bytes.push_back(static_cast<std::uint8_t>(value >> (i * CHAR_BIT)));
+}
+
+static void AppendFloatBits(std::vector<std::uint8_t>& bytes, float value)
+{
+    std::uint32_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+
+    AppendUInt32(bytes, bits);
+}
+
+std::vector<std::uint8_t> SerializeMDLSkeletonSignature(const MDLSkeleton& skeleton)
+{
+    std::vector<std::uint8_t> bytes;
+
+    AppendUInt32(bytes, MDLSkeletonSignatureVersion);
+    AppendUInt32(bytes, static_cast<std::uint32_t>(skeleton.bones.size()));
+
+    for (const auto& bone : skeleton.bones)
+    {
+        AppendUInt32(bytes, static_cast<std::uint32_t>(bone.name.size()));
+        bytes.insert(bytes.end(), bone.name.begin(), bone.name.end());
+        AppendUInt32(bytes, static_cast<std::uint32_t>(bone.parent));
+
+        for (const auto value : {bone.position.x, bone.position.y, bone.position.z, bone.rotation.x, bone.rotation.y, bone.rotation.z})
+            AppendFloatBits(bytes, value);
+    }
+
+    return bytes;
+}
+
+ErrorCode ReadMDLTextureImage(const MDLAssetView& asset, std::uint32_t texture, MDLTextureImage& image)
+{
+    image = {};
+
+    const auto code = ValidateMDLAssetFiles(asset);
+    if (!Succeeded(code))
+        return code;
+
+    if (texture >= CountMDLHeaderTextures(asset))
+        return ErrorCode::InvalidData;
+
+    const auto pHeader  = GetMDLTextureHeader(asset);
+    const auto textures = static_cast<std::size_t>(ReadInt32(pHeader, MDLTextureIndexOffset));
+    const auto record   = textures + std::size_t(texture) * MDLTextureBytes;
+    const auto pPixels  = pHeader + ReadInt32(pHeader, record + MDLTextureIndexFieldOffset);
+
+    MDLTextureImage read;
+    read.width  = ReadUInt32(pHeader, record + MDLTextureWidthOffset);
+    read.height = ReadUInt32(pHeader, record + MDLTextureHeightOffset);
+
+    //The texture header was validated: the pixels and the palette after them lie within the file.
+    const auto pixelCount = std::size_t(read.width) * read.height;
+
+    read.indices.assign(pPixels, pPixels + pixelCount);
+    std::copy_n(pPixels + pixelCount, MDLPaletteBytes, read.palette.begin());
+
+    image = std::move(read);
+
+    return ErrorCode::None;
+}
+
+ErrorCode ReadMDLNamedRecords(const MDLAssetView& asset, MDLNamedRecords& records)
+{
+    records = {};
+
+    const auto code = ValidateMDLAssetFiles(asset);
+    if (!Succeeded(code))
+        return code;
+
+    const auto pFile     = asset.pFile;
+    const auto boneCount = static_cast<std::uint32_t>(ReadInt32(pFile, MDLBoneCountOffset));
+    const auto bones     = static_cast<std::size_t>(ReadInt32(pFile, MDLBoneIndexOffset));
+
+    MDLNamedRecords read;
+    read.flags = ReadUInt32(pFile, MDLFlagsOffset);
+
+    for (std::uint32_t i = 0; i < boneCount; ++i)
+    {
+        const auto record = bones + std::size_t(i) * MDLBoneBytes;
+
+        read.boneNames.push_back(ReadName(pFile, record, MDLBoneNameBytes));
+        read.boneFlags.push_back(ReadUInt32(pFile, record + MDLBoneFlagsOffset));
+    }
+
+    read.textures = ReadMDLTextures(GetMDLTextureHeader(asset));
+
+    records = std::move(read);
+
+    return ErrorCode::None;
 }
 } // namespace GoldSrcRender
