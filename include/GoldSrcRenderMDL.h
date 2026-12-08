@@ -58,9 +58,10 @@ constexpr std::uint32_t MDLBoneLowerBody = 0x10;
 //material file sets.
 constexpr std::uint32_t MDLSequenceHideLowerBody = 0x0002;
 
-//The palette that follows the pixels of every texture: 256 RGB colors.
-constexpr std::uint32_t MDLPaletteColors = 256;
-constexpr std::uint32_t MDLPaletteBytes  = MDLPaletteColors * 3;
+//The palette that follows the pixels of every texture: 256 RGB colors of a byte per channel.
+constexpr std::uint32_t MDLPaletteColors     = 256;
+constexpr std::uint32_t MDLPaletteColorBytes = 3;
+constexpr std::uint32_t MDLPaletteBytes      = MDLPaletteColors * MDLPaletteColorBytes;
 
 //A mesh of a submodel: indexCount indices of MDLModel::indices from firstIndex, three per triangle, and its texture
 //reference into a skin family (see ResolveMDLTexture). The meshes of a submodel are those of its file record, in file
@@ -81,7 +82,8 @@ struct MDLSubmodel
 };
 
 //The submodels of one bodypart: a range of MDLModel::submodels, in file order. GoldSrc picks the submodel of a body
-//value as (body / base) % submodelCount; base is as the file stores it.
+//value as (body / base) % submodelCount, which needs a non-zero base and submodel count; base is as the file stores it,
+//unchecked.
 struct MDLBodyPart
 {
     std::string   name;

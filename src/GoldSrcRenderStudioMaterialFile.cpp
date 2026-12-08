@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <utility>
@@ -24,17 +25,24 @@ constexpr char        EntitySpace          = ' ';
 //A flag that a material file clears is named after this character.
 constexpr char StudioMaterialClearFlag = '-';
 
-//GoldSrc's Q_atoi reads hexadecimal numbers after this prefix, and a character's code after a quote.
-constexpr const char*  HexadecimalPrefix     = "0x";
-constexpr std::size_t  HexadecimalPrefixSize = 2;
-constexpr char         CharacterCodePrefix   = '\'';
-constexpr std::int32_t DecimalBase           = 10;
-constexpr std::int32_t HexadecimalBase       = 16;
+//GoldSrc's Q_atoi reads an optional sign, then hexadecimal numbers after "0x" or "0X", a character's code after a quote,
+//or decimal numbers.
+constexpr char          IntegerNegativeSign         = '-';
+constexpr char          HexadecimalPrefixZero       = '0';
+constexpr char          HexadecimalPrefixX          = 'x';
+constexpr std::size_t   HexadecimalPrefixSize       = 2;
+constexpr char          CharacterCodePrefix         = '\'';
+constexpr std::size_t   CharacterCodeOffset         = 1;
+constexpr std::uint32_t DecimalBase                 = 10;
+constexpr std::uint32_t HexadecimalBase             = 16;
+constexpr std::uint32_t HexadecimalFirstLetterValue = 10;
 
 //A color channel of a material file, 0-255 as GoldSrc writes colors.
 constexpr float StudioColorChannelMax = 255;
 
-//The directories of material images (see ListStudioMaterialImagePaths).
+//The directories of material images (see ListStudioMaterialImagePaths), and the path separators GoldSrc reads.
+constexpr char        PathSeparator                 = '/';
+constexpr char        WindowsPathSeparator          = '\\';
 constexpr const char* StudioMaterialModelsDirectory = "models";
 constexpr const char* StudioMaterialGfxDirectory    = "gfx/";
 constexpr const char* StudioMaterialDefaultExt      = ".tga";
@@ -92,33 +100,48 @@ static const StudioMaterialFlagName s_TextureFlags[] = {
     {"STUDIO_NF_NOOUTLINE", MDLTextureNoOutline},
 };
 
-//GoldSrc's model flags (studiohdr_t::flags), FMODEL_* and the EF_* names of the same bits.
+//GoldSrc's model flags (studiohdr_t::flags), named FMODEL_* in its headers. Their EF_* names name the same bits:
+//EF_NOSHADELIGHT and EF_HITBOXCOLLISIONS those of FMODEL_DYNAMIC_LIGHT and FMODEL_TRACE_HITBOX.
+constexpr std::uint32_t StudioModelRocket        = 0x1;
+constexpr std::uint32_t StudioModelGrenade       = 0x2;
+constexpr std::uint32_t StudioModelGib           = 0x4;
+constexpr std::uint32_t StudioModelRotate        = 0x8;
+constexpr std::uint32_t StudioModelTracer        = 0x10;
+constexpr std::uint32_t StudioModelZomGib        = 0x20;
+constexpr std::uint32_t StudioModelTracer2       = 0x40;
+constexpr std::uint32_t StudioModelTracer3       = 0x80;
+constexpr std::uint32_t StudioModelDynamicLight  = 0x100;
+constexpr std::uint32_t StudioModelTraceHitbox   = 0x200;
+constexpr std::uint32_t StudioModelForceSkylight = 0x400;
+constexpr std::uint32_t StudioModelNoBloom       = 0x2000;
+constexpr std::uint32_t StudioModelNoShadow      = 0x4000;
+
 static const StudioMaterialFlagName s_ModelFlags[] = {
-    {"FMODEL_ROCKET", 0x1},
-    {"FMODEL_GRENADE", 0x2},
-    {"FMODEL_GIB", 0x4},
-    {"FMODEL_ROTATE", 0x8},
-    {"FMODEL_TRACER", 0x10},
-    {"FMODEL_ZOMGIB", 0x20},
-    {"FMODEL_TRACER2", 0x40},
-    {"FMODEL_TRACER3", 0x80},
-    {"FMODEL_DYNAMIC_LIGHT", 0x100},
-    {"FMODEL_TRACE_HITBOX", 0x200},
-    {"FMODEL_FORCESKYLIGHT", 0x400},
+    {"FMODEL_ROCKET", StudioModelRocket},
+    {"FMODEL_GRENADE", StudioModelGrenade},
+    {"FMODEL_GIB", StudioModelGib},
+    {"FMODEL_ROTATE", StudioModelRotate},
+    {"FMODEL_TRACER", StudioModelTracer},
+    {"FMODEL_ZOMGIB", StudioModelZomGib},
+    {"FMODEL_TRACER2", StudioModelTracer2},
+    {"FMODEL_TRACER3", StudioModelTracer3},
+    {"FMODEL_DYNAMIC_LIGHT", StudioModelDynamicLight},
+    {"FMODEL_TRACE_HITBOX", StudioModelTraceHitbox},
+    {"FMODEL_FORCESKYLIGHT", StudioModelForceSkylight},
     {"FMODEL_OUTLINE", MDLModelOutline},
-    {"FMODEL_NOBLOOM", 0x2000},
-    {"FMODEL_NOSHADOW", 0x4000},
-    {"EF_ROCKET", 0x1},
-    {"EF_GRENADE", 0x2},
-    {"EF_GIB", 0x4},
-    {"EF_ROTATE", 0x8},
-    {"EF_TRACER", 0x10},
-    {"EF_ZOMGIB", 0x20},
-    {"EF_TRACER2", 0x40},
-    {"EF_TRACER3", 0x80},
-    {"EF_NOSHADELIGHT", 0x100},
-    {"EF_HITBOXCOLLISIONS", 0x200},
-    {"EF_FORCESKYLIGHT", 0x400},
+    {"FMODEL_NOBLOOM", StudioModelNoBloom},
+    {"FMODEL_NOSHADOW", StudioModelNoShadow},
+    {"EF_ROCKET", StudioModelRocket},
+    {"EF_GRENADE", StudioModelGrenade},
+    {"EF_GIB", StudioModelGib},
+    {"EF_ROTATE", StudioModelRotate},
+    {"EF_TRACER", StudioModelTracer},
+    {"EF_ZOMGIB", StudioModelZomGib},
+    {"EF_TRACER2", StudioModelTracer2},
+    {"EF_TRACER3", StudioModelTracer3},
+    {"EF_NOSHADELIGHT", StudioModelDynamicLight},
+    {"EF_HITBOXCOLLISIONS", StudioModelTraceHitbox},
+    {"EF_FORCESKYLIGHT", StudioModelForceSkylight},
     {"EF_OUTLINE", MDLModelOutline},
 };
 
@@ -168,6 +191,8 @@ bool ParseStudioMaterialValues(const char* szText, std::uint32_t count, bool bCo
         return false;
 
     //Exactly count numbers: GoldSrc's sscanf reads up to four, and any other count fails.
+    static_assert(StudioMaterialMaxValues == 4, "the format reads StudioMaterialMaxValues numbers");
+
     if (std::sscanf(szText, "%f %f %f %f", &parsed[0], &parsed[1], &parsed[2], &parsed[3]) != static_cast<int>(count))
         return false;
 
@@ -177,36 +202,36 @@ bool ParseStudioMaterialValues(const char* szText, std::uint32_t count, bool bCo
     return true;
 }
 
-void SetStudioShadingParam(StudioShadingParams& params, StudioShadingParam param, const float* v)
+void SetStudioShadingParam(StudioShadingParams& params, StudioShadingParam param, const float* pValues)
 {
     using Param = StudioShadingParam;
 
     switch (param)
     {
-        case Param::CelshadeSpecular: std::copy_n(v, params.celshadeSpecular.size(), params.celshadeSpecular.begin()); break;
-        case Param::CelshadeMidpoint: params.celshadeMidpoint = v[0]; break;
-        case Param::CelshadeSoftness: params.celshadeSoftness = v[0]; break;
-        case Param::CelshadeShadowColor: params.celshadeShadowColor = {v[0], v[1], v[2]}; break;
-        case Param::CelshadeHeadOffset: params.celshadeHeadOffset = {v[0], v[1], v[2]}; break;
-        case Param::CelshadeLightdirAdjust: params.celshadeLightdirAdjust = {v[0], v[1]}; break;
-        case Param::OutlineSize: params.outlineSize = v[0]; break;
-        case Param::OutlineDark: params.outlineDark = v[0]; break;
-        case Param::RimlightPower: params.rimlightPower = v[0]; break;
-        case Param::RimlightSmooth: params.rimlightSmooth = v[0]; break;
-        case Param::RimlightSmooth2: params.rimlightSmooth2 = {v[0], v[1]}; break;
-        case Param::RimlightColor: params.rimlightColor = {v[0], v[1], v[2]}; break;
-        case Param::RimdarkPower: params.rimdarkPower = v[0]; break;
-        case Param::RimdarkSmooth: params.rimdarkSmooth = v[0]; break;
-        case Param::RimdarkSmooth2: params.rimdarkSmooth2 = {v[0], v[1]}; break;
-        case Param::RimdarkColor: params.rimdarkColor = {v[0], v[1], v[2]}; break;
-        case Param::HairSpecularExp: params.hairSpecularExp = v[0]; break;
-        case Param::HairSpecularIntensity: params.hairSpecularIntensity = {v[0], v[1], v[2]}; break;
-        case Param::HairSpecularNoise: std::copy_n(v, params.hairSpecularNoise.size(), params.hairSpecularNoise.begin()); break;
-        case Param::HairSpecularExp2: params.hairSpecularExp2 = v[0]; break;
-        case Param::HairSpecularIntensity2: params.hairSpecularIntensity2 = {v[0], v[1], v[2]}; break;
-        case Param::HairSpecularNoise2: std::copy_n(v, params.hairSpecularNoise2.size(), params.hairSpecularNoise2.begin()); break;
-        case Param::HairSpecularSmooth: params.hairSpecularSmooth = {v[0], v[1]}; break;
-        case Param::HairShadowOffset: params.hairShadowOffset = {v[0], v[1]}; break;
+        case Param::CelshadeSpecular: std::copy_n(pValues, params.celshadeSpecular.size(), params.celshadeSpecular.begin()); break;
+        case Param::CelshadeMidpoint: params.celshadeMidpoint = pValues[0]; break;
+        case Param::CelshadeSoftness: params.celshadeSoftness = pValues[0]; break;
+        case Param::CelshadeShadowColor: params.celshadeShadowColor = {pValues[0], pValues[1], pValues[2]}; break;
+        case Param::CelshadeHeadOffset: params.celshadeHeadOffset = {pValues[0], pValues[1], pValues[2]}; break;
+        case Param::CelshadeLightdirAdjust: params.celshadeLightdirAdjust = {pValues[0], pValues[1]}; break;
+        case Param::OutlineSize: params.outlineSize = pValues[0]; break;
+        case Param::OutlineDark: params.outlineDark = pValues[0]; break;
+        case Param::RimlightPower: params.rimlightPower = pValues[0]; break;
+        case Param::RimlightSmooth: params.rimlightSmooth = pValues[0]; break;
+        case Param::RimlightSmooth2: params.rimlightSmooth2 = {pValues[0], pValues[1]}; break;
+        case Param::RimlightColor: params.rimlightColor = {pValues[0], pValues[1], pValues[2]}; break;
+        case Param::RimdarkPower: params.rimdarkPower = pValues[0]; break;
+        case Param::RimdarkSmooth: params.rimdarkSmooth = pValues[0]; break;
+        case Param::RimdarkSmooth2: params.rimdarkSmooth2 = {pValues[0], pValues[1]}; break;
+        case Param::RimdarkColor: params.rimdarkColor = {pValues[0], pValues[1], pValues[2]}; break;
+        case Param::HairSpecularExp: params.hairSpecularExp = pValues[0]; break;
+        case Param::HairSpecularIntensity: params.hairSpecularIntensity = {pValues[0], pValues[1], pValues[2]}; break;
+        case Param::HairSpecularNoise: std::copy_n(pValues, params.hairSpecularNoise.size(), params.hairSpecularNoise.begin()); break;
+        case Param::HairSpecularExp2: params.hairSpecularExp2 = pValues[0]; break;
+        case Param::HairSpecularIntensity2: params.hairSpecularIntensity2 = {pValues[0], pValues[1], pValues[2]}; break;
+        case Param::HairSpecularNoise2: std::copy_n(pValues, params.hairSpecularNoise2.size(), params.hairSpecularNoise2.begin()); break;
+        case Param::HairSpecularSmooth: params.hairSpecularSmooth = {pValues[0], pValues[1]}; break;
+        case Param::HairShadowOffset: params.hairShadowOffset = {pValues[0], pValues[1]}; break;
         default: break;
     }
 }
@@ -343,7 +368,7 @@ static const std::string* FindEntityValue(const StudioMaterialEntity& entity, co
 }
 
 //The value of key, empty when the entity has none.
-static std::string GetEntityValue(const StudioMaterialEntity& entity, const char* szKey)
+static std::string GetEntityValueOrEmpty(const StudioMaterialEntity& entity, const char* szKey)
 {
     const auto pValue = FindEntityValue(entity, szKey);
 
@@ -358,15 +383,15 @@ static std::string TruncateEntityKey(const std::string& key)
 //The classname of the entity whose first token tokens has read: the value of its first "classname" key, before which
 //every key and value is skipped; false when the entity closes or the text ends first. tokens is a copy, so reading the
 //entity starts again from its first key.
-static bool FindEntityClassname(CEntityTokenizer tokens, std::string& classname)
+static bool PeekEntityClassname(CEntityTokenizer tokens, std::string& classname)
 {
-    bool bToken = tokens.Next();
+    bool bHasToken = tokens.Next();
 
-    while (bToken && tokens.First() != EntityCloseBrace)
+    while (bHasToken && tokens.First() != EntityCloseBrace)
     {
         const auto key = TruncateEntityKey(tokens.Token());
 
-        bToken = tokens.Next();
+        bHasToken = tokens.Next();
 
         if (key == EntityClassnameKey)
         {
@@ -374,10 +399,10 @@ static bool FindEntityClassname(CEntityTokenizer tokens, std::string& classname)
             return true;
         }
 
-        if (!bToken)
+        if (!bHasToken)
             return false;
 
-        bToken = tokens.Next();
+        bHasToken = tokens.Next();
     }
 
     return false;
@@ -389,7 +414,7 @@ static bool ReadEntity(CEntityTokenizer& tokens, std::vector<StudioMaterialEntit
 {
     std::string classname;
 
-    if (!FindEntityClassname(tokens, classname))
+    if (!PeekEntityClassname(tokens, classname))
     {
         diagnostics.push_back({StudioMaterialIssue::MissingClassname, {}, {}, {}});
 
@@ -409,12 +434,12 @@ static bool ReadEntity(CEntityTokenizer& tokens, std::vector<StudioMaterialEntit
 
     for (;;)
     {
-        const bool bKey = tokens.Next();
+        const bool bHasKey = tokens.Next();
 
         if (tokens.First() == EntityCloseBrace)
             break;
 
-        if (!bKey)
+        if (!bHasKey)
         {
             diagnostics.push_back({StudioMaterialIssue::MissingClosingBrace, classname, {}, {}});
             return false;
@@ -424,9 +449,9 @@ static bool ReadEntity(CEntityTokenizer& tokens, std::vector<StudioMaterialEntit
         auto key = TruncateEntityKey(tokens.Token());
         key.erase(key.find_last_not_of(EntitySpace) + 1);
 
-        const bool bValue = tokens.Next();
+        const bool bHasValue = tokens.Next();
 
-        if (!bValue)
+        if (!bHasValue)
         {
             diagnostics.push_back({StudioMaterialIssue::MissingClosingBrace, classname, key, {}});
             return false;
@@ -438,9 +463,13 @@ static bool ReadEntity(CEntityTokenizer& tokens, std::vector<StudioMaterialEntit
             return false;
         }
 
-        //GoldSrc drops every pair whose value is the classname, which drops the classname key read again here.
+        //GoldSrc drops every pair whose value is the classname: the classname key, which is read again here, and any
+        //other. A later classname key with another value replaces the classname the entity is read as.
         if (tokens.Token() == keptClassname)
             continue;
+
+        if (key == EntityClassnameKey)
+            entity.classname = tokens.Token();
 
         entity.keys.emplace_back(std::move(key), tokens.Token());
     }
@@ -469,10 +498,11 @@ static bool ReadEntities(const char* szText, std::vector<StudioMaterialEntity>& 
     return true;
 }
 
-//Reads the numbers of key into pValues when the entity gives it; a value that does not parse is reported and left out.
-static bool ReadEntityValues(const StudioMaterialEntity& entity, const char* szKey, std::uint32_t count, bool bColor, float* pValues, std::vector<StudioMaterialDiagnostic>& diagnostics)
+//Reads the numbers of key into pValues when the entity gives it; false when it does not, or when its value does not
+//parse, which is reported and leaves pValues unchanged.
+static bool TryReadEntityValues(const StudioMaterialEntity& entity, const char* szKey, std::uint32_t count, bool bColor, float* pValues, std::vector<StudioMaterialDiagnostic>& diagnostics)
 {
-    const auto value = GetEntityValue(entity, szKey);
+    const auto value = GetEntityValueOrEmpty(entity, szKey);
 
     if (value.empty())
         return false;
@@ -486,10 +516,19 @@ static bool ReadEntityValues(const StudioMaterialEntity& entity, const char* szK
     return true;
 }
 
+//Reads the scales of a replacescale value into scales: how many it reads, as GoldSrc's sscanf counts them, zero for an
+//empty value.
+static int ParseReplaceScales(const std::string& value, float (&scales)[StudioAxisScaleValues])
+{
+    static_assert(StudioAxisScaleValues == 2, "the format reads StudioAxisScaleValues numbers");
+
+    return value.empty() ? 0 : std::sscanf(value.c_str(), "%f %f", &scales[0], &scales[1]);
+}
+
 static void ReadTextureRecord(const StudioMaterialEntity& entity, StudioMaterialFile& file)
 {
     StudioMaterialTextureRecord record;
-    record.baseTexture = GetEntityValue(entity, StudioBaseTextureKey);
+    record.baseTexture = GetEntityValueOrEmpty(entity, StudioBaseTextureKey);
 
     if (record.baseTexture.empty())
     {
@@ -504,13 +543,11 @@ static void ReadTextureRecord(const StudioMaterialEntity& entity, StudioMaterial
     }
 
     for (std::uint32_t i = 0; i < StudioMaterialImageCount; ++i)
-        record.images[i] = GetEntityValue(entity, StudioImageKeys[i]);
+        record.images[i] = GetEntityValueOrEmpty(entity, StudioImageKeys[i]);
 
     //One scale for both axes, or one for each; GoldSrc ignores a scale that does not parse.
-    const auto replaceScale = GetEntityValue(entity, StudioReplaceScaleKey);
-
     float      scales[StudioAxisScaleValues]{};
-    const auto scaleCount = replaceScale.empty() ? 0 : std::sscanf(replaceScale.c_str(), "%f %f", &scales[0], &scales[1]);
+    const auto scaleCount = ParseReplaceScales(GetEntityValueOrEmpty(entity, StudioReplaceScaleKey), scales);
 
     if (scaleCount == StudioUniformScaleValues)
     {
@@ -525,7 +562,7 @@ static void ReadTextureRecord(const StudioMaterialEntity& entity, StudioMaterial
 
     float baseSpecular[StudioBaseSpecularValues]{};
 
-    if (ReadEntityValues(entity, StudioBaseSpecularKey, StudioBaseSpecularValues, false, baseSpecular, file.diagnostics))
+    if (TryReadEntityValues(entity, StudioBaseSpecularKey, StudioBaseSpecularValues, false, baseSpecular, file.diagnostics))
     {
         record.bBaseSpecular = true;
         record.baseSpecular  = {baseSpecular[0], baseSpecular[1]};
@@ -540,7 +577,7 @@ static void ReadShadingRecord(const StudioMaterialEntity& entity, StudioMaterial
     {
         float values[StudioMaterialMaxValues]{};
 
-        if (!ReadEntityValues(entity, key.szKey, key.valueCount, key.bColor, values, file.diagnostics))
+        if (!TryReadEntityValues(entity, key.szKey, key.valueCount, key.bColor, values, file.diagnostics))
             continue;
 
         SetStudioShadingParam(file.shading.values, key.param, values);
@@ -550,7 +587,19 @@ static void ReadShadingRecord(const StudioMaterialEntity& entity, StudioMaterial
 
 static StudioMaterialRecordFlags ReadRecordFlags(const StudioMaterialEntity& entity)
 {
-    return {GetEntityValue(entity, StudioRecordNameKey), GetEntityValue(entity, StudioRecordIndexKey), GetEntityValue(entity, StudioFlagsKey)};
+    return {GetEntityValueOrEmpty(entity, StudioRecordNameKey), GetEntityValueOrEmpty(entity, StudioRecordIndexKey), GetEntityValueOrEmpty(entity, StudioFlagsKey)};
+}
+
+//Reads the three numbers of key into vector, setting bSet, when the entity gives it and its value parses.
+static void TryReadEntityVector(const StudioMaterialEntity& entity, const char* szKey, bool& bSet, Vector3& vector, std::vector<StudioMaterialDiagnostic>& diagnostics)
+{
+    float values[StudioLowerBodyOriginValues]{};
+
+    if (TryReadEntityValues(entity, szKey, StudioLowerBodyOriginValues, false, values, diagnostics))
+    {
+        bSet   = true;
+        vector = {values[0], values[1], values[2]};
+    }
 }
 
 static void ReadLowerBodyRecord(const StudioMaterialEntity& entity, StudioMaterialFile& file)
@@ -558,25 +607,15 @@ static void ReadLowerBodyRecord(const StudioMaterialEntity& entity, StudioMateri
     auto& lowerBody = file.lowerBody;
 
     float scale{};
-    float origin[StudioLowerBodyOriginValues]{};
 
-    if (ReadEntityValues(entity, StudioLowerBodyScaleKey, StudioLowerBodyScaleValues, false, &scale, file.diagnostics))
+    if (TryReadEntityValues(entity, StudioLowerBodyScaleKey, StudioLowerBodyScaleValues, false, &scale, file.diagnostics))
     {
         lowerBody.bScale = true;
         lowerBody.scale  = scale;
     }
 
-    if (ReadEntityValues(entity, StudioLowerBodyOriginKey, StudioLowerBodyOriginValues, false, origin, file.diagnostics))
-    {
-        lowerBody.bOrigin = true;
-        lowerBody.origin  = {origin[0], origin[1], origin[2]};
-    }
-
-    if (ReadEntityValues(entity, StudioLowerBodyDuckOriginKey, StudioLowerBodyOriginValues, false, origin, file.diagnostics))
-    {
-        lowerBody.bDuckOrigin = true;
-        lowerBody.duckOrigin  = {origin[0], origin[1], origin[2]};
-    }
+    TryReadEntityVector(entity, StudioLowerBodyOriginKey, lowerBody.bOrigin, lowerBody.origin, file.diagnostics);
+    TryReadEntityVector(entity, StudioLowerBodyDuckOriginKey, lowerBody.bDuckOrigin, lowerBody.duckOrigin, file.diagnostics);
 }
 
 ErrorCode ParseStudioMaterialFile(const char* szText, StudioMaterialFile& file)
@@ -605,7 +644,7 @@ ErrorCode ParseStudioMaterialFile(const char* szText, StudioMaterialFile& file)
         }
         else if (classname == StudioEfxClassname)
         {
-            read.modelFlags.push_back(GetEntityValue(entity, StudioFlagsKey));
+            read.modelFlags.push_back(GetEntityValueOrEmpty(entity, StudioFlagsKey));
         }
         else if (classname == StudioCelshadeClassname)
         {
@@ -630,46 +669,69 @@ ErrorCode ParseStudioMaterialFile(const char* szText, StudioMaterialFile& file)
     return ErrorCode::None;
 }
 
+//Whether digits start with GoldSrc's hexadecimal prefix, "0x" or "0X".
+static bool HasHexadecimalPrefix(const std::string& digits)
+{
+    return digits.size() >= HexadecimalPrefixSize && digits[0] == HexadecimalPrefixZero && std::tolower(static_cast<unsigned char>(digits[1])) == HexadecimalPrefixX;
+}
+
+//The value of a digit in base, or -1 for a character that is not one.
+static std::int32_t GetDigitValue(unsigned char c, std::uint32_t base)
+{
+    if (std::isdigit(c))
+        return c - '0';
+
+    if (base == HexadecimalBase && std::isxdigit(c))
+        return static_cast<std::int32_t>(std::tolower(c) - 'a' + HexadecimalFirstLetterValue);
+
+    return -1;
+}
+
 //A number as GoldSrc's Q_atoi reads it: an optional '-', then hexadecimal digits after "0x", a character's code after
-//a quote, or decimal digits, up to the first character that is not one.
+//a quote, or decimal digits, up to the first character that is not one. Numbers past 32 bits wrap around.
 static std::int32_t ParseGoldSrcInteger(const std::string& text)
 {
-    const bool bNegative = !text.empty() && text.front() == '-';
+    const bool bNegative = !text.empty() && text.front() == IntegerNegativeSign;
     const auto digits    = text.substr(bNegative ? 1 : 0);
-    const auto sign      = bNegative ? -1 : 1;
 
-    const bool bHexadecimal = digits.size() >= HexadecimalPrefixSize && digits[0] == HexadecimalPrefix[0] && std::tolower(static_cast<unsigned char>(digits[1])) == HexadecimalPrefix[1];
-
-    if (!bHexadecimal && !digits.empty() && digits.front() == CharacterCodePrefix)
-        return sign * (digits.size() > 1 ? digits[1] : 0);
-
-    const auto base = bHexadecimal ? HexadecimalBase : DecimalBase;
+    const bool bHexadecimal   = HasHexadecimalPrefix(digits);
+    const bool bCharacterCode = !bHexadecimal && !digits.empty() && digits.front() == CharacterCodePrefix;
 
     std::uint32_t value = 0;
 
-    for (std::size_t i = bHexadecimal ? HexadecimalPrefixSize : 0; i < digits.size(); ++i)
+    if (bCharacterCode)
     {
-        const auto c     = static_cast<unsigned char>(digits[i]);
-        const auto digit = std::isdigit(c) ? c - '0' : bHexadecimal && std::isxdigit(c) ? std::tolower(c) - 'a' + DecimalBase :
-                                                                                          -1;
+        const auto code = digits.size() > CharacterCodeOffset ? digits[CharacterCodeOffset] : '\0';
 
-        if (digit < 0)
-            break;
+        value = static_cast<std::uint32_t>(static_cast<std::int32_t>(code));
+    }
+    else
+    {
+        const auto base = bHexadecimal ? HexadecimalBase : DecimalBase;
 
-        value = value * static_cast<std::uint32_t>(base) + static_cast<std::uint32_t>(digit);
+        for (std::size_t i = bHexadecimal ? HexadecimalPrefixSize : 0; i < digits.size(); ++i)
+        {
+            const auto digit = GetDigitValue(static_cast<unsigned char>(digits[i]), base);
+
+            if (digit < 0)
+                break;
+
+            value = value * base + static_cast<std::uint32_t>(digit);
+        }
     }
 
-    return sign * static_cast<std::int32_t>(value);
+    //The sign is applied in unsigned arithmetic, which wraps where a signed product would overflow.
+    return static_cast<std::int32_t>(bNegative ? 0u - value : value);
 }
 
-std::int32_t FindStudioMaterialRecord(const StudioMaterialRecordFlags& record, const char* szClassname, const std::vector<std::string>& names, std::vector<StudioMaterialDiagnostic>& diagnostics)
+std::int32_t ResolveStudioMaterialRecord(const StudioMaterialRecordFlags& record, const char* szClassname, const std::vector<std::string>& names, std::vector<StudioMaterialDiagnostic>& diagnostics)
 {
     if (!record.name.empty())
     {
-        const auto name = std::find(names.begin(), names.end(), record.name);
+        const auto found = std::find(names.begin(), names.end(), record.name);
 
-        if (name != names.end())
-            return static_cast<std::int32_t>(name - names.begin());
+        if (found != names.end())
+            return static_cast<std::int32_t>(found - names.begin());
 
         diagnostics.push_back({StudioMaterialIssue::UnknownName, szClassname, StudioRecordNameKey, record.name});
         return -1;
@@ -688,8 +750,8 @@ std::int32_t FindStudioMaterialRecord(const StudioMaterialRecordFlags& record, c
 }
 
 //Applies a studio_texture record to the textures it names, as GoldSrc's material loader does: flags first, then the
-//images, whose mipmapping follows the flags so far, the replace scale and the base specular.
-static void ApplyTextureRecord(const StudioMaterialTextureRecord& record, const std::vector<MDLTexture>& textures, std::vector<StudioMaterialFileTexture>& materials, std::vector<bool>& used)
+//requests of its images, whose mipmapping follows the flags so far, the replace scale and the base specular.
+static void ApplyTextureRecord(const StudioMaterialTextureRecord& record, const std::vector<MDLTexture>& textures, std::vector<StudioMaterialFileTexture>& materials, std::vector<bool>& namedTextures)
 {
     for (std::size_t i = 0; i < textures.size(); ++i)
     {
@@ -708,7 +770,7 @@ static void ApplyTextureRecord(const StudioMaterialTextureRecord& record, const 
         for (std::uint32_t j = 0; j < StudioMaterialImageCount; ++j)
         {
             if (!record.images[j].empty())
-                material.images[j] = {record.images[j], bMipmap};
+                material.images[j].push_back({record.images[j], bMipmap});
         }
 
         if (record.bReplaceScale)
@@ -720,10 +782,26 @@ static void ApplyTextureRecord(const StudioMaterialTextureRecord& record, const 
             material.baseSpecular  = record.baseSpecular;
         }
 
-        used[i] = true;
+        namedTextures[i] = true;
     }
 }
 
+//Whether a material's values are finite, which GoldSrc's renderer requires of an asset.
+static bool IsFiniteMaterial(const StudioMaterialFileTexture& material)
+{
+    const auto IsFinite = [](const Vector2& vector) {
+        return std::isfinite(vector.x) && std::isfinite(vector.y);
+    };
+
+    return IsFinite(material.replaceScale) && IsFinite(material.baseSpecular);
+}
+
+//Applies the records of a material file to an asset, as GoldSrc's material loader does:
+//1. the texture records, in file order, to the textures they name, starting from the flags of the texture header;
+//2. the model flag records, keeping the flags they add to the main file's;
+//3. the bone records, by name or index, starting from the flags of the main file;
+//4. the shading parameters, as the file sets them.
+//The result must hold finite values, as the asset GoldSrc's renderer is given; otherwise the file sets nothing.
 ErrorCode ApplyStudioMaterialFile(const StudioMaterialFile& file, const MDLAssetView& asset, StudioMaterialFileModel& model)
 {
     model = {};
@@ -735,12 +813,11 @@ ErrorCode ApplyStudioMaterialFile(const StudioMaterialFile& file, const MDLAsset
         return code;
 
     StudioMaterialFileModel applied;
-    applied.modelFlags = records.flags;
-    applied.shading    = file.shading;
-    applied.boneFlags  = records.boneFlags;
+    applied.shading   = file.shading;
+    applied.boneFlags = records.boneFlags;
 
     std::vector<StudioMaterialFileTexture> materials;
-    std::vector<bool>                      used(records.textures.size());
+    std::vector<bool>                      namedTextures(records.textures.size());
 
     for (std::uint32_t i = 0; i < records.textures.size(); ++i)
     {
@@ -759,24 +836,37 @@ ErrorCode ApplyStudioMaterialFile(const StudioMaterialFile& file, const MDLAsset
             continue;
         }
 
-        ApplyTextureRecord(record, records.textures, materials, used);
+        ApplyTextureRecord(record, records.textures, materials, namedTextures);
     }
 
     for (std::size_t i = 0; i < materials.size(); ++i)
     {
-        if (used[i])
+        if (namedTextures[i])
             applied.textures.push_back(std::move(materials[i]));
     }
 
+    //GoldSrc's loader gives the renderer only the flags the file adds: it cannot clear the main file's.
+    auto modelFlags = records.flags;
+
     for (const auto& flag : file.modelFlags)
-        ApplyStudioMaterialFlag(StudioMaterialFlagKind::Model, flag, applied.modelFlags);
+        ApplyStudioMaterialFlag(StudioMaterialFlagKind::Model, flag, modelFlags);
+
+    applied.extraModelFlags = modelFlags & ~records.flags;
 
     for (const auto& record : file.bones)
     {
-        const auto bone = FindStudioMaterialRecord(record, StudioBoneClassname, records.boneNames, applied.diagnostics);
+        const auto bone = ResolveStudioMaterialRecord(record, StudioBoneClassname, records.boneNames, applied.diagnostics);
 
         if (bone >= 0)
             ApplyStudioMaterialFlag(StudioMaterialFlagKind::Bone, record.flags, applied.boneFlags[static_cast<std::size_t>(bone)]);
+    }
+
+    const bool bFinite = ValidStudioShadingParams(applied.shading.values) && std::all_of(applied.textures.begin(), applied.textures.end(), IsFiniteMaterial);
+
+    if (!bFinite)
+    {
+        model.diagnostics = std::move(applied.diagnostics);
+        return ErrorCode::InvalidData;
     }
 
     model = std::move(applied);
@@ -784,32 +874,45 @@ ErrorCode ApplyStudioMaterialFile(const StudioMaterialFile& file, const MDLAsset
     return ErrorCode::None;
 }
 
-//The extension of a path as GoldSrc's V_GetFileExtension finds it: after its last '.' that has a character after it,
-//unless that character is a path separator.
+static bool IsPathSeparator(char c)
+{
+    return c == PathSeparator || c == WindowsPathSeparator;
+}
+
+//The extension of a path as GoldSrc's V_GetFileExtension finds it: after its last '.' followed by a character, which
+//must not be a path separator. A '.' ending the path is not looked at, so the search starts before the last character.
 static bool HasFileExtension(const std::string& path)
 {
-    if (path.size() < 2)
+    if (path.empty())
         return false;
 
-    const auto dot = path.find_last_of('.', path.size() - 2);
+    const auto dot = path.find_last_of('.', path.size() - 1 - 1);
 
-    return dot != std::string::npos && path[dot + 1] != '/' && path[dot + 1] != '\\';
+    return dot != std::string::npos && !IsPathSeparator(path[dot + 1]);
+}
+
+//Whether a value starts with "models" and a path separator, in any case.
+static bool StartsWithModelsDirectory(const std::string& value)
+{
+    const auto length = std::strlen(StudioMaterialModelsDirectory);
+
+    if (value.size() <= length || !IsPathSeparator(value[length]))
+        return false;
+
+    const auto IsSameLetter = [](char a, char b) {
+        return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+    };
+
+    return std::equal(StudioMaterialModelsDirectory, StudioMaterialModelsDirectory + length, value.begin(), IsSameLetter);
 }
 
 std::vector<std::string> ListStudioMaterialImagePaths(const std::string& value)
 {
-    const auto directoryLength = std::strlen(StudioMaterialModelsDirectory);
-
-    const bool bModelsPrefix = value.size() > directoryLength && std::equal(StudioMaterialModelsDirectory, StudioMaterialModelsDirectory + directoryLength, value.begin(), [](char a, char b) {
-                                   return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
-                               });
-    const bool bModelsPath   = bModelsPrefix && (value[directoryLength] == '/' || value[directoryLength] == '\\');
-
     const auto extension = HasFileExtension(value) ? std::string() : std::string(StudioMaterialDefaultExt);
 
     std::vector<std::string> paths;
 
-    if (bModelsPath)
+    if (StartsWithModelsDirectory(value))
         paths.push_back(value + extension);
 
     paths.push_back(StudioMaterialGfxDirectory + value + extension);

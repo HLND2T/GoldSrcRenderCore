@@ -1371,33 +1371,34 @@ static void TestMDLSkeleton()
     Require(skeleton.bones[2].flags == 0, "file bone flags");
 
     //A parent after its child, a bone that is its own parent and a cycle cannot be chained in file order.
-    const auto rejects = [](std::vector<TestMDLBone> bones, const char* pMessage) {
+    const auto RequireRejected = [](std::vector<TestMDLBone> bones, const char* pMessage) {
         MDLSkeleton rejected;
         Require(BuildMDLSkeleton(TestMDLAsset(MakeTestMDLSkeleton(bones)), rejected) == ErrorCode::InvalidData && rejected.bones.empty(), pMessage);
     };
 
     auto later      = s_TestSkeletonBones;
     later[1].parent = 3;
-    rejects(later, "parent after its child");
+    RequireRejected(later, "parent after its child");
 
     auto self      = s_TestSkeletonBones;
     self[2].parent = 2;
-    rejects(self, "bone that is its own parent");
+    RequireRejected(self, "bone that is its own parent");
 
     auto cycle      = s_TestSkeletonBones;
     cycle[0].parent = 1;
-    rejects(cycle, "cycle of bones");
+    RequireRejected(cycle, "cycle of bones");
 
     //ValidateMDLFile, which GoldSrc's loader matches, still accepts the order.
-    Require(ValidateMDLFile(MakeTestMDLSkeleton(later).data(), static_cast<std::uint32_t>(MakeTestMDLSkeleton(later).size())) == ErrorCode::None, "the loader accepts any parent order");
+    const auto laterFile = MakeTestMDLSkeleton(later);
+    Require(ValidateMDLFile(laterFile.data(), static_cast<std::uint32_t>(laterFile.size())) == ErrorCode::None, "the loader accepts any parent order");
 
     auto nan          = s_TestSkeletonBones;
     nan[3].rotation.y = std::numeric_limits<float>::quiet_NaN();
-    rejects(nan, "rotation not a number");
+    RequireRejected(nan, "rotation not a number");
 
     auto infinite          = s_TestSkeletonBones;
     infinite[0].position.x = std::numeric_limits<float>::infinity();
-    rejects(infinite, "infinite position");
+    RequireRejected(infinite, "infinite position");
 
     //Translations that overflow when chained.
     auto overflow = s_TestSkeletonBones;
@@ -1405,7 +1406,13 @@ static void TestMDLSkeleton()
         bone.position = {std::numeric_limits<float>::max(), 0, 0};
     for (auto& bone : overflow)
         bone.rotation = {};
-    rejects(overflow, "bind matrix overflow");
+    RequireRejected(overflow, "bind matrix overflow");
+
+    //A finite bind matrix whose inverse overflows: its rotation adds both translation axes into one.
+    constexpr float QuarterTurn = 0.78539816f;
+
+    const std::vector<TestMDLBone> inverseOverflow = {{"root", -1, {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), 0}, {0, 0, QuarterTurn}}};
+    RequireRejected(inverseOverflow, "inverse bind matrix overflow");
 
     //An invalid file builds nothing.
     auto truncated = file;
@@ -1475,6 +1482,23 @@ static void TestMDLSkeletonSignature()
     renamed[1].szName = "spine1";
     MDLSkeleton renamedSkeleton;
     Require(BuildMDLSkeleton(TestMDLAsset(MakeTestMDLSkeleton(renamed)), renamedSkeleton) == ErrorCode::None && SerializeMDLSkeletonSignature(renamedSkeleton) != signature, "names change the signature");
+
+    //Parents do, written for every bone: the arm moved from the spine to the pelvis.
+    constexpr std::size_t ArmBone = 3;
+
+    auto reparented            = s_TestSkeletonBones;
+    reparented[ArmBone].parent = 0;
+    MDLSkeleton reparentedSkeleton;
+    Require(BuildMDLSkeleton(TestMDLAsset(MakeTestMDLSkeleton(reparented)), reparentedSkeleton) == ErrorCode::None, "build the reparented skeleton");
+
+    std::size_t armParent = firstBone;
+    for (std::size_t i = 0; i < ArmBone; ++i)
+        armParent += FieldBytes + std::strlen(s_TestSkeletonBones[i].szName) + FieldBytes + ValueBytes;
+    armParent += FieldBytes + std::strlen(s_TestSkeletonBones[ArmBone].szName);
+
+    const auto reparentedSignature = SerializeMDLSkeletonSignature(reparentedSkeleton);
+    Require(ReadSignatureUInt32(signature, armParent) == static_cast<std::uint32_t>(s_TestSkeletonBones[ArmBone].parent), "signature parent of a child");
+    Require(ReadSignatureUInt32(reparentedSignature, armParent) == 0 && reparentedSignature != signature, "parents change the signature");
 }
 
 //Sets the default values of bone of a test model.
@@ -1576,10 +1600,8 @@ static void TestMDLTextureImage()
 
     file.bytes[secondPixels + PixelCount - 1] = LastIndex;
 
-    constexpr std::size_t ColorBytes = MDLPaletteBytes / MDLPaletteColors;
-
-    const std::array<std::uint8_t, ColorBytes> firstColor = {10, 20, 30};
-    const std::array<std::uint8_t, ColorBytes> lastColor  = {200, 0, 255};
+    const std::array<std::uint8_t, MDLPaletteColorBytes> firstColor = {10, 20, 30};
+    const std::array<std::uint8_t, MDLPaletteColorBytes> lastColor  = {200, 0, 255};
 
     std::copy(firstColor.begin(), firstColor.end(), file.bytes.begin() + secondPixels + PixelCount);
     std::copy(lastColor.begin(), lastColor.end(), file.bytes.begin() + secondPixels + PixelCount + MDLPaletteBytes - lastColor.size());
@@ -1625,10 +1647,20 @@ static void TestMDLNamedRecords()
     Require(records.flags == 0 && records.boneNames == std::vector<std::string>{"root", "child"}, "model flags and bone names");
     Require(records.boneFlags == std::vector<std::uint32_t>{0, MDLBoneLowerBody}, "bone flags of the file");
     Require(records.textures.size() == TestMDLTextureCount && records.textures[1].name == "Packed_D0_N1", "texture names");
+
+    //Every reader checks the asset's bindings before reading them: a binding count without bindings is invalid.
+    auto unbound         = TestMDLAsset(file.bytes);
+    unbound.textureCount = 1;
+
+    MDLModel        model;
+    MDLSkeleton     skeleton;
+    MDLTextureImage image;
+    Require(ReadMDLNamedRecords(unbound, records) == ErrorCode::InvalidData && BuildMDLModel(unbound, model) == ErrorCode::InvalidData, "named records and model without bindings");
+    Require(BuildMDLSkeleton(unbound, skeleton) == ErrorCode::InvalidData && ReadMDLTextureImage(unbound, 0, image) == ErrorCode::InvalidData, "skeleton and texture image without bindings");
 }
 
 //A material file setting every kind of record of the test model, with values that do not parse.
-static const char* s_TestMaterialFile = R"(// A comment, then the textures.
+static const char* const s_TestMaterialFile = R"(// A comment, then the textures.
 {
 "classname" "studio_texture"
 "basetexture" "skin_a"
@@ -1677,11 +1709,11 @@ static void TestStudioMaterialFileParse()
     const std::vector<std::string> flags = {"-STUDIO_NF_FULLBRIGHT", "STUDIO_NF_FULLBRIGHT"};
     Require(skin.flags == flags, "texture flags, the last first");
 
-    const auto image = [](StudioMaterialImage kind) {
+    const auto ImageIndex = [](StudioMaterialImage kind) {
         return static_cast<std::size_t>(kind);
     };
-    Require(skin.images[image(StudioMaterialImage::Replace)] == "models/test/skin_a_hd" && skin.images[image(StudioMaterialImage::Normal)] == "normal.png", "texture images");
-    Require(skin.images[image(StudioMaterialImage::Parallax)].empty() && skin.images[image(StudioMaterialImage::Specular)].empty(), "images not named");
+    Require(skin.images[ImageIndex(StudioMaterialImage::Replace)] == "models/test/skin_a_hd" && skin.images[ImageIndex(StudioMaterialImage::Normal)] == "normal.png", "texture images");
+    Require(skin.images[ImageIndex(StudioMaterialImage::Parallax)].empty() && skin.images[ImageIndex(StudioMaterialImage::Specular)].empty(), "images not named");
     Require(skin.bReplaceScale && skin.replaceScale.x == 2 && skin.replaceScale.y == 2, "one replace scale for both axes");
     Require(skin.bBaseSpecular && skin.baseSpecular.x == 0.5f && skin.baseSpecular.y == 3, "base specular");
 
@@ -1728,16 +1760,19 @@ static void TestStudioMaterialFileSyntax()
     //Comments run to the end of their line.
     Require(ParseStudioMaterialFile("// { \"classname\" \"studio_efx\" }\n{ \"classname\" \"studio_efx\" // \"flags\" \"x\"\n\"flags\" \"EF_GIB\" }", file) == ErrorCode::None && file.modelFlags == std::vector<std::string>{"EF_GIB"}, "comments");
 
+    //A later classname key with another value decides what the entity sets.
+    Require(ParseStudioMaterialFile("{ classname ignored classname studio_efx flags EF_GIB }", file) == ErrorCode::None && file.modelFlags == std::vector<std::string>{"EF_GIB"}, "second classname");
+
     //A syntax error leaves the whole file out, entities before it too.
-    const auto rejects = [](const char* szText, StudioMaterialIssue issue, const char* pMessage) {
+    const auto RequireRejected = [](const char* szText, StudioMaterialIssue issue, const char* pMessage) {
         StudioMaterialFile rejected;
         Require(ParseStudioMaterialFile(szText, rejected) == ErrorCode::InvalidData && rejected.modelFlags.empty() && rejected.diagnostics.size() == 1 && rejected.diagnostics[0].issue == issue, pMessage);
     };
 
-    rejects(R"({ "classname" "studio_efx" "flags" "EF_GIB" } "classname")", StudioMaterialIssue::UnexpectedToken, "token outside an entity");
-    rejects(R"({ "classname" "studio_efx" "flags" "EF_GIB" } { "classname" "studio_efx" "flags" "EF_GIB")", StudioMaterialIssue::MissingClosingBrace, "file ending before a key");
-    rejects(R"({ "classname" "studio_efx" "flags" "EF_GIB" } { "classname" "studio_efx" "flags")", StudioMaterialIssue::MissingClosingBrace, "file ending before a value");
-    rejects(R"({ "classname" "studio_efx" "flags" })", StudioMaterialIssue::MissingValue, "key without value");
+    RequireRejected(R"({ "classname" "studio_efx" "flags" "EF_GIB" } "classname")", StudioMaterialIssue::UnexpectedToken, "token outside an entity");
+    RequireRejected(R"({ "classname" "studio_efx" "flags" "EF_GIB" } { "classname" "studio_efx" "flags" "EF_GIB")", StudioMaterialIssue::MissingClosingBrace, "file ending before a key");
+    RequireRejected(R"({ "classname" "studio_efx" "flags" "EF_GIB" } { "classname" "studio_efx" "flags")", StudioMaterialIssue::MissingClosingBrace, "file ending before a value");
+    RequireRejected(R"({ "classname" "studio_efx" "flags" })", StudioMaterialIssue::MissingValue, "key without value");
 
     Require(ParseStudioMaterialFile(nullptr, file) == ErrorCode::InvalidData, "no text");
     Require(ParseStudioMaterialFile("", file) == ErrorCode::None && file.textures.empty(), "empty text");
@@ -1756,21 +1791,23 @@ static void TestStudioMaterialFileApply()
 
     Require(model.textures.size() == TestMDLTextureCount, "both textures named");
 
-    const auto image = [](StudioMaterialImage kind) {
-        return static_cast<std::size_t>(kind);
+    const auto ImageRequests = [](const StudioMaterialFileTexture& texture, StudioMaterialImage kind) -> const std::vector<StudioMaterialFileImage>& {
+        return texture.images[static_cast<std::size_t>(kind)];
     };
     const auto& skin = model.textures[0];
 
     //Clearing then setting full bright leaves it set; the "*" record adds no mipmaps to both textures.
     Require(skin.textureIndex == 0 && skin.flags == (MDLTextureFullbright | MDLTextureNoMips), "first texture flags");
-    Require(skin.images[image(StudioMaterialImage::Replace)].value == "models/test/skin_a_hd" && skin.images[image(StudioMaterialImage::Replace)].bMipmap, "image mipmapped when named");
-    Require(skin.images[image(StudioMaterialImage::Specular)].value == "spec" && !skin.images[image(StudioMaterialImage::Specular)].bMipmap, "image not mipmapped after no mipmaps");
+    const auto& replace  = ImageRequests(skin, StudioMaterialImage::Replace);
+    const auto& specular = ImageRequests(skin, StudioMaterialImage::Specular);
+    Require(replace.size() == 1 && replace[0].value == "models/test/skin_a_hd" && replace[0].bMipmap, "image mipmapped when named");
+    Require(specular.size() == 1 && specular[0].value == "spec" && !specular[0].bMipmap, "image not mipmapped after no mipmaps");
     Require(skin.replaceScale.x == 1 && skin.replaceScale.y == -2 && skin.bBaseSpecular && skin.baseSpecular.y == 3, "later scale, earlier base specular");
 
     const auto& packed = model.textures[1];
-    Require(packed.textureIndex == 1 && packed.flags == (MDLTextureChrome | MDLTextureNoMips) && packed.images[image(StudioMaterialImage::Replace)].value.empty(), "second texture");
+    Require(packed.textureIndex == 1 && packed.flags == (MDLTextureChrome | MDLTextureNoMips) && ImageRequests(packed, StudioMaterialImage::Replace).empty(), "second texture");
 
-    Require(model.modelFlags == MDLModelOutline, "model flags");
+    Require(model.extraModelFlags == MDLModelOutline, "model flags added");
     Require(model.shading.mask == file.shading.mask, "shading parameters");
     Require(model.boneFlags == std::vector<std::uint32_t>{MDLBoneLowerBody, MDLBoneLowerBody}, "bone flags by name and index");
     Require(HasDiagnostic(model.diagnostics, StudioMaterialIssue::UnknownName, "name") && HasDiagnostic(model.diagnostics, StudioMaterialIssue::UnknownIndex, "index"), "bones not found");
@@ -1778,7 +1815,33 @@ static void TestStudioMaterialFileApply()
     //Texture names are case sensitive, as are flags.
     StudioMaterialFile cased;
     Require(ParseStudioMaterialFile(R"({ "classname" "studio_texture" "basetexture" "SKIN_A" } { "classname" "studio_efx" "flags" "fmodel_outline" })", cased) == ErrorCode::None, "parse cased names");
-    Require(ApplyStudioMaterialFile(cased, TestMDLAsset(test.bytes), model) == ErrorCode::None && model.textures.empty() && model.modelFlags == 0, "names are case sensitive");
+    Require(ApplyStudioMaterialFile(cased, TestMDLAsset(test.bytes), model) == ErrorCode::None && model.textures.empty() && model.extraModelFlags == 0, "names are case sensitive");
+
+    //Every request of an image is kept, in file order, for the caller to use the last one that loads.
+    StudioMaterialFile requests;
+    Require(ParseStudioMaterialFile(R"({ "classname" "studio_texture" "basetexture" "skin_a" "replacetexture" "good" } { "classname" "studio_texture" "basetexture" "skin_a" "flags" "STUDIO_NF_NOMIPS" "replacetexture" "missing" })", requests) == ErrorCode::None, "parse image requests");
+    Require(ApplyStudioMaterialFile(requests, TestMDLAsset(test.bytes), model) == ErrorCode::None && model.textures.size() == 1, "apply image requests");
+
+    const auto& requested = ImageRequests(model.textures[0], StudioMaterialImage::Replace);
+    Require(requested.size() == 2 && requested[0].value == "good" && requested[0].bMipmap && requested[1].value == "missing" && !requested[1].bMipmap, "image requests in file order");
+
+    //The file cannot clear the model flags of the main file.
+    auto outlined = test.bytes;
+    PatchUInt32(outlined, TestMDLFlagsOffset, MDLModelOutline);
+
+    StudioMaterialFile cleared;
+    Require(ParseStudioMaterialFile(R"({ "classname" "studio_efx" "flags" "-FMODEL_OUTLINE" })", cleared) == ErrorCode::None, "parse a cleared model flag");
+    Require(ApplyStudioMaterialFile(cleared, TestMDLAsset(outlined), model) == ErrorCode::None && model.extraModelFlags == 0, "model flags of the main file kept");
+    Require(ApplyStudioMaterialFile(file, TestMDLAsset(outlined), model) == ErrorCode::None && model.extraModelFlags == 0, "model flags of the main file not added again");
+
+    //Values that are not finite, which GoldSrc's renderer rejects, reject the whole result.
+    StudioMaterialFile infinite;
+    Require(ParseStudioMaterialFile(R"({ "classname" "studio_celshade_control" "outline_size" "inf" })", infinite) == ErrorCode::None, "parse an infinite value");
+    Require(ApplyStudioMaterialFile(infinite, TestMDLAsset(test.bytes), model) == ErrorCode::InvalidData && model.textures.empty() && model.shading.mask == 0, "infinite shading parameter");
+
+    StudioMaterialFile infiniteScale;
+    Require(ParseStudioMaterialFile(R"({ "classname" "studio_texture" "basetexture" "skin_a" "replacescale" "inf" })", infiniteScale) == ErrorCode::None, "parse an infinite scale");
+    Require(ApplyStudioMaterialFile(infiniteScale, TestMDLAsset(test.bytes), model) == ErrorCode::InvalidData && model.textures.empty(), "infinite replace scale");
 
     //A model without textures has nothing to name, unless its T.mdl gives the textures.
     const auto textureless = MakeTestMDL(TestMDLParts::Model);
@@ -1805,17 +1868,21 @@ static void TestStudioMaterialRecords()
 
     std::vector<StudioMaterialDiagnostic> diagnostics;
 
-    const auto find = [&](const char* szName, const char* szIndex) {
-        return FindStudioMaterialRecord({szName, szIndex, {}}, "studio_sequence", names, diagnostics);
+    const auto FindRecord = [&](const char* szName, const char* szIndex) {
+        return ResolveStudioMaterialRecord({szName, szIndex, {}}, "studio_sequence", names, diagnostics);
     };
 
-    Require(find("run", "0") == 1, "name before index");
-    Require(find("", "2") == 2 && find("", "0x2") == 2 && find("", "1abc") == 1, "decimal and hexadecimal indices");
+    Require(FindRecord("run", "0") == 1, "name before index");
+    Require(FindRecord("", "2") == 2 && FindRecord("", "0x2") == 2 && FindRecord("", "1abc") == 1, "decimal and hexadecimal indices");
     Require(diagnostics.empty(), "records found");
 
-    Require(find("walk", "") == -1 && HasDiagnostic(diagnostics, StudioMaterialIssue::UnknownName, "name"), "unknown name");
-    Require(find("", "-1") == -1 && find("", "3") == -1 && HasDiagnostic(diagnostics, StudioMaterialIssue::UnknownIndex, "index"), "index out of range");
-    Require(find("", "") == -1 && diagnostics.size() == 3, "no record named, nothing reported");
+    Require(FindRecord("walk", "") == -1 && HasDiagnostic(diagnostics, StudioMaterialIssue::UnknownName, "name"), "unknown name");
+    Require(FindRecord("", "-1") == -1 && FindRecord("", "3") == -1 && HasDiagnostic(diagnostics, StudioMaterialIssue::UnknownIndex, "index"), "index out of range");
+    Require(FindRecord("", "") == -1 && diagnostics.size() == 3, "no record named, nothing reported");
+
+    //Q_atoi's quirks: an uppercase hexadecimal prefix, a character's code, and numbers wrapping around at 32 bits.
+    Require(FindRecord("", "0X1") == 1 && FindRecord("", "'\x02") == 2, "uppercase hexadecimal prefix and character code");
+    Require(FindRecord("", "-2147483648") == -1 && FindRecord("", "4294967297") == 1, "numbers wrapping around");
 
     std::uint32_t flags = 0;
     ApplyStudioMaterialFlag(StudioMaterialFlagKind::Sequence, "STUDIO_SF_HIDE_LOWERBODY", flags);
@@ -1835,15 +1902,15 @@ static void TestStudioMaterialValues()
     Require(!ParseStudioMaterialValues("1 2 3 4", StudioMaterialMaxValues + 1, false, values.data()), "more values than any key has");
     Require(ParseStudioMaterialValues("255 0 -1", 3, true, values.data()) && values[0] == 1 && values[1] == 0 && values[2] == 0, "colors");
 
-    const auto paths = [](const char* szValue) {
+    const auto ListPaths = [](const char* szValue) {
         return ListStudioMaterialImagePaths(szValue);
     };
 
-    Require(paths("models/player/hd") == std::vector<std::string>{"models/player/hd.tga", "gfx/models/player/hd.tga"}, "models path without extension");
-    Require(paths("MODELS\\x.bmp") == std::vector<std::string>{"MODELS\\x.bmp", "gfx/MODELS\\x.bmp"}, "models path with extension");
-    Require(paths("modelsx/a") == std::vector<std::string>{"gfx/modelsx/a.tga"}, "not a models path");
-    Require(paths("dir.v/a") == std::vector<std::string>{"gfx/dir.v/a"}, "extension as GoldSrc finds it");
-    Require(paths("dir./a") == std::vector<std::string>{"gfx/dir./a.tga"} && paths("a.") == std::vector<std::string>{"gfx/a..tga"}, "dots that start no extension");
+    Require(ListPaths("models/player/hd") == std::vector<std::string>{"models/player/hd.tga", "gfx/models/player/hd.tga"}, "models path without extension");
+    Require(ListPaths("MODELS\\x.bmp") == std::vector<std::string>{"MODELS\\x.bmp", "gfx/MODELS\\x.bmp"}, "models path with extension");
+    Require(ListPaths("modelsx/a") == std::vector<std::string>{"gfx/modelsx/a.tga"}, "not a models path");
+    Require(ListPaths("dir.v/a") == std::vector<std::string>{"gfx/dir.v/a"}, "extension as GoldSrc finds it");
+    Require(ListPaths("dir./a") == std::vector<std::string>{"gfx/dir./a.tga"} && ListPaths("a.") == std::vector<std::string>{"gfx/a..tga"}, "dots that start no extension");
 }
 
 int main()

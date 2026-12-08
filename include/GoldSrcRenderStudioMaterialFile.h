@@ -23,7 +23,7 @@
 //  studio_lowerbody_control the scale and offsets of a player model's first person lower body.
 //Reading is in two steps. ParseStudioMaterialFile reads the text alone into records. ApplyStudioMaterialFile then
 //resolves the texture and bone records against an MDL asset; sequences and the lower body, which belong to animation and
-//first person play, are left to the caller, which resolves sequences with FindStudioMaterialRecord. Loading the images
+//first person play, are left to the caller, which resolves sequences with ResolveStudioMaterialRecord. Loading the images
 //is left to the caller too (see ListStudioMaterialImagePaths).
 namespace GoldSrcRender
 {
@@ -140,7 +140,8 @@ struct StudioMaterialRecordFlags
     std::string flags;
 };
 
-//What the studio_lowerbody_control entities set, each value only when its flag is set.
+//What the studio_lowerbody_control entities set, each value only when its flag is set. A value that does not parse is
+//reported and keeps the earlier one, where GoldSrc's loader sets a scale of zero or keeps the earlier offsets.
 struct StudioMaterialLowerBody
 {
     bool    bScale{};
@@ -172,24 +173,27 @@ struct StudioMaterialFileImage
     bool        bMipmap{};
 };
 
-//What a material file sets for one texture of the texture header: its flags, starting from the file's, and the rest
-//as the last entity naming it sets them (see StudioMaterial).
+//What a material file sets for one texture of the texture header: its flags, starting from the file's; for each image,
+//every request of the entities naming it, in file order, of which the last one that loads is used, as GoldSrc keeps
+//the earlier image when a later one fails to load; and the rest as the last entity naming it sets them (see
+//StudioMaterial).
 struct StudioMaterialFileTexture
 {
-    std::uint32_t                                                 textureIndex{};
-    std::uint32_t                                                 flags{};
-    std::array<StudioMaterialFileImage, StudioMaterialImageCount> images;
-    Vector2                                                       replaceScale;
-    bool                                                          bBaseSpecular{};
-    Vector2                                                       baseSpecular;
+    std::uint32_t                                                              textureIndex{};
+    std::uint32_t                                                              flags{};
+    std::array<std::vector<StudioMaterialFileImage>, StudioMaterialImageCount> images;
+    Vector2                                                                    replaceScale;
+    bool                                                                       bBaseSpecular{};
+    Vector2                                                                    baseSpecular;
 };
 
-//What a material file sets on a model: the textures it names, in texture order, the model flags and the flags of every
-//bone of the main file, starting from the file's, and the shading parameters.
+//What a material file sets on a model: the textures it names, in texture order, the model flags it adds to the main
+//file's (see MDLAssetView::extraModelFlags; it cannot clear them), the flags of every bone of the main file, starting
+//from the file's, and the shading parameters.
 struct StudioMaterialFileModel
 {
     std::vector<StudioMaterialFileTexture> textures;
-    std::uint32_t                          modelFlags{};
+    std::uint32_t                          extraModelFlags{};
     StudioShadingOverrides                 shading;
     std::vector<std::uint32_t>             boneFlags;
     std::vector<StudioMaterialDiagnostic>  diagnostics;
@@ -223,11 +227,13 @@ ErrorCode ParseStudioMaterialFile(const char* szText, StudioMaterialFile& file);
 
 //The record of names that an entity of szClassname names (see StudioMaterialRecordFlags): -1 when it names none, or
 //names one that is not there, which adds an UnknownName or UnknownIndex diagnostic. Names are case sensitive.
-std::int32_t FindStudioMaterialRecord(const StudioMaterialRecordFlags& record, const char* szClassname, const std::vector<std::string>& names, std::vector<StudioMaterialDiagnostic>& diagnostics);
+std::int32_t ResolveStudioMaterialRecord(const StudioMaterialRecordFlags& record, const char* szClassname, const std::vector<std::string>& names, std::vector<StudioMaterialDiagnostic>& diagnostics);
 
 //Resolves the texture, model, bone and shading records of file against the files of an MDL asset, which are fully
 //validated first; the asset's bindings, materials and flags are not read. Textures and bones are matched by their
-//names, case sensitive.
+//names, case sensitive. A base_specular that does not parse is reported once per entity, where GoldSrc's loader reports
+//it once per texture the entity names. A result with values that are not finite, which GoldSrc's renderer rejects, is
+//InvalidData and leaves only the diagnostics in model.
 ErrorCode ApplyStudioMaterialFile(const StudioMaterialFile& file, const MDLAssetView& asset, StudioMaterialFileModel& model);
 
 //The paths of an image a material file names, in the order GoldSrc tries them: the value itself when it starts with
