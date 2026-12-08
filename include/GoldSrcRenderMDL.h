@@ -54,8 +54,17 @@ constexpr std::uint32_t MDLModelOutline = 0x1000;
 //(see MDLAssetView::pBoneFlags).
 constexpr std::uint32_t MDLBoneLowerBody = 0x10;
 
+//Sequence flag (mstudioseqdesc_t::flags) of the sequences that hide a player model's first person lower body, which a
+//material file sets.
+constexpr std::uint32_t MDLSequenceHideLowerBody = 0x0002;
+
+//The palette that follows the pixels of every texture: 256 RGB colors.
+constexpr std::uint32_t MDLPaletteColors = 256;
+constexpr std::uint32_t MDLPaletteBytes  = MDLPaletteColors * 3;
+
 //A mesh of a submodel: indexCount indices of MDLModel::indices from firstIndex, three per triangle, and its texture
-//reference into a skin family (see ResolveMDLTexture).
+//reference into a skin family (see ResolveMDLTexture). The meshes of a submodel are those of its file record, in file
+//order and none left out, so a mesh's index in its submodel is its index in the file.
 struct MDLMesh
 {
     std::uint32_t firstIndex{};
@@ -71,9 +80,12 @@ struct MDLSubmodel
     std::uint32_t meshCount{};
 };
 
-//The submodels of one bodypart: a range of MDLModel::submodels.
+//The submodels of one bodypart: a range of MDLModel::submodels, in file order. GoldSrc picks the submodel of a body
+//value as (body / base) % submodelCount; base is as the file stores it.
 struct MDLBodyPart
 {
+    std::string   name;
+    std::int32_t  base{};
     std::uint32_t firstSubmodel{};
     std::uint32_t submodelCount{};
 };
@@ -131,6 +143,55 @@ struct MDLPackedTexture
     std::uint32_t count{};
 };
 
+//A bone of the main file, in its default pose: position and rotation are mstudiobone_t::value[0..2] and value[3..5],
+//the values every animation of the bone adds its deltas to; the rotation is in radians, as the file stores it, about x,
+//y and z, which GoldSrc's AngleQuaternion turns into the rotation Rz(z) * Ry(y) * Rx(x). flags are the asset's or the
+//file's (see MDLModel::boneFlags).
+//bindMatrix takes the bone's coordinates, those of the vertices and normals bound to it (see MDLVertex), into model
+//coordinates in the default pose: the bind matrix of its parent times its own rotation and translation, as GoldSrc's
+//StudioSetupBones chains bones without animation or controllers. inverseBindMatrix is its inverse. Both are rigid.
+struct MDLBone
+{
+    std::string   name;
+    std::int32_t  parent{-1};
+    std::uint32_t flags{};
+    Vector3       position;
+    Vector3       rotation;
+    Matrix4       bindMatrix;
+    Matrix4       inverseBindMatrix;
+};
+
+//The bones of the main file, in file order: a bone's index is its index in the file and the bone index of MDLVertex.
+//Every parent comes before its children.
+struct MDLSkeleton
+{
+    std::vector<MDLBone> bones;
+};
+
+//The version of the skeleton signature SerializeMDLSkeletonSignature writes.
+constexpr std::uint32_t MDLSkeletonSignatureVersion = 1;
+
+//The records of an MDL asset that other files name, as its files store them: the model flags and the name and flags of
+//every bone of the main file, and the textures of the texture header.
+struct MDLNamedRecords
+{
+    std::uint32_t              flags{};
+    std::vector<std::string>   boneNames;
+    std::vector<std::uint32_t> boneFlags;
+    std::vector<MDLTexture>    textures;
+};
+
+//The pixels of a texture of the texture header: width * height palette indices, row by row from the top row, as the
+//file stores them, then the palette that follows them, MDLPaletteColors RGB colors. Index 255 is transparent only in a
+//texture with MDLTextureMasked; GoldSrc's other textures draw it with its palette color.
+struct MDLTextureImage
+{
+    std::uint32_t                             width{};
+    std::uint32_t                             height{};
+    std::vector<std::uint8_t>                 indices;
+    std::array<std::uint8_t, MDLPaletteBytes> palette{};
+};
+
 //Checks what receivers read of a studio model file and what GoldSrc's loader reads of it, after UtilAssetsIntegrity's
 //checks: the header (identifier, version, a length equal to the file size), the bones, the bodyparts with their
 //submodels, meshes and triangle commands (every vertex, normal and bone index), the textures with their pixels and
@@ -173,6 +234,27 @@ std::int32_t ResolveMDLTexture(const MDLModel& model, std::uint32_t skin, std::i
 
 //The packed images a texture name gives (see MDLPackedTexture); none for other names.
 MDLPackedTexture ParseMDLPackedTextureName(const std::string& name);
+
+//Builds the skeleton of an MDL asset in its default pose; the asset is fully validated first. Beyond ValidateMDLFile,
+//which GoldSrc's loader matches, the skeleton requires what chaining the bones needs: every parent before its child,
+//which rules out cycles, finite default values and finite bind matrices. A file failing these is InvalidData and builds
+//nothing.
+ErrorCode BuildMDLSkeleton(const MDLAssetView& asset, MDLSkeleton& skeleton);
+
+//The bytes that identify a skeleton's structure and default pose, for a hash to compare skeletons by. Little endian,
+//version MDLSkeletonSignatureVersion:
+//  uint32 version, uint32 bone count, then for each bone in file order:
+//  uint32 name length, the name's bytes as the file stores them (no terminator), int32 parent,
+//  the IEEE 754 bits of position x, y, z and rotation x, y, z as uint32.
+//Bone flags and the bind matrices, which follow from the rest, are not part of it.
+std::vector<std::uint8_t> SerializeMDLSkeletonSignature(const MDLSkeleton& skeleton);
+
+//Reads the pixels and palette of texture texture of the texture header of an MDL asset; the asset is fully validated
+//first, and a texture out of range is InvalidData.
+ErrorCode ReadMDLTextureImage(const MDLAssetView& asset, std::uint32_t texture, MDLTextureImage& image);
+
+//Reads the named records of an MDL asset's files, which are fully validated first; the asset's flags are not read.
+ErrorCode ReadMDLNamedRecords(const MDLAssetView& asset, MDLNamedRecords& records);
 } // namespace GoldSrcRender
 
 #endif

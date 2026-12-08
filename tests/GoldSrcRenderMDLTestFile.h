@@ -14,6 +14,7 @@
 //  1     child  0                     1 blank: no meshes
 //                           1 head    0 head: mesh 0 (a fan of 3 points, skinref 0)
 //
+//Every bone's default values are zero. Bodypart base values are 1 for the body and 2 for the head.
 //The texture header holds two 4x4 textures, skin_a and Packed_D0_N1 (chrome), and two skin families: {0, 1} and
 //{1, 0}. Its texture data, every texture's pixels and palette, ends the file. A model with TestMDLParts::Model only
 //has an empty texture header; a TestMDLParts::Textures file is its T.mdl, with no bones or bodyparts.
@@ -34,6 +35,8 @@ constexpr std::uint32_t TestMDLPaletteBytes    = 768;
 //Bodypart 0 has the main and blank submodels, bodypart 1 the head.
 constexpr std::uint32_t TestMDLBodySubmodels = 2;
 constexpr std::uint32_t TestMDLHeadSubmodels = 1;
+constexpr std::int32_t  TestMDLBodyBase      = 1;
+constexpr std::int32_t  TestMDLHeadBase      = 2;
 
 //Points of the triangle commands: the main submodel's strip and fan, the head's fan. A negative count is a fan.
 constexpr std::int16_t  TestMDLStripPoints   = 4;
@@ -63,6 +66,7 @@ constexpr std::uint32_t TestMDLBoneBytes                = 112;
 constexpr std::uint32_t TestMDLBoneNameBytes            = 32;
 constexpr std::uint32_t TestMDLBoneParentOffset         = 32;
 constexpr std::uint32_t TestMDLBoneFlagsOffset          = 36;
+constexpr std::uint32_t TestMDLBoneValueOffset          = 64;
 constexpr std::uint32_t TestMDLBodyPartBytes            = 76;
 constexpr std::uint32_t TestMDLBodyPartModelCountOffset = 64;
 constexpr std::uint32_t TestMDLBodyPartModelIndexOffset = 72;
@@ -95,6 +99,7 @@ struct TestMDLFile
     std::uint32_t             submodels{};
     std::uint32_t             meshes{};
     std::uint32_t             mainVertexBones{};
+    std::uint32_t             mainNormalBones{};
     std::uint32_t             mainCommands{};
     std::uint32_t             textures{};
     std::uint32_t             skins{};
@@ -168,6 +173,7 @@ inline TestMDLFile MakeTestMDL(TestMDLParts parts = TestMDLParts::Complete, std:
         }
 
         file.mainVertexBones = main.vertexBones;
+        file.mainNormalBones = main.normalBones;
         file.mainCommands    = take(commandBytes(TestMDLStripPoints));
         fanCommands          = take(commandBytes(TestMDLFanPoints));
         headCommands         = take(commandBytes(TestMDLHeadFanPoints));
@@ -218,14 +224,15 @@ inline TestMDLFile MakeTestMDL(TestMDLParts parts = TestMDLParts::Complete, std:
                 writer.UInt8(0);
         }
 
-        //Bodyparts: their submodel counts and tables (the base field is not read).
+        //Bodyparts: their submodel counts, bases and tables.
         const std::uint32_t submodelCounts[TestMDLBodyPartCount] = {TestMDLBodySubmodels, TestMDLHeadSubmodels};
+        const std::int32_t  bases[TestMDLBodyPartCount]          = {TestMDLBodyBase, TestMDLHeadBase};
 
         for (std::uint32_t i = 0, first = 0; i < TestMDLBodyPartCount; first += submodelCounts[i], ++i)
         {
             writer.Name(i ? "head" : "body", TestMDLNameBytes);
             writer.UInt32(submodelCounts[i]);
-            writer.UInt32(1);
+            writer.Int32(bases[i]);
             writer.UInt32(file.submodels + first * TestMDLSubmodelBytes);
         }
 
@@ -323,6 +330,54 @@ inline TestMDLFile MakeTestMDL(TestMDLParts parts = TestMDLParts::Complete, std:
     file.bytes = std::move(writer.Bytes());
 
     return file;
+}
+
+//A bone of a skeleton test file (see MakeTestMDLSkeleton).
+struct TestMDLBone
+{
+    const char*  szName;
+    std::int32_t parent;
+    Vector3      position;
+    Vector3      rotation;
+};
+
+//A studio model with only bones: no bodyparts and an empty texture header.
+inline std::vector<std::uint8_t> MakeTestMDLSkeleton(const std::vector<TestMDLBone>& bones)
+{
+    const auto boneCount = static_cast<std::uint32_t>(bones.size());
+    const auto fileBytes = MDLHeaderBytes + boneCount * TestMDLBoneBytes;
+
+    CBSPWriter writer;
+
+    writer.UInt32(MDLIdentifier);
+    writer.UInt32(MDLVersion);
+    writer.Name("skeleton.mdl", TestMDLNameBytes);
+    writer.UInt32(fileBytes);
+
+    while (writer.Bytes().size() < MDLHeaderBytes)
+        writer.UInt8(0);
+
+    PatchUInt32(writer.Bytes(), TestMDLBoneCountOffset, boneCount);
+    PatchUInt32(writer.Bytes(), TestMDLBoneIndexOffset, boneCount ? MDLHeaderBytes : 0);
+
+    for (std::uint32_t i = 0; i < boneCount; ++i)
+    {
+        const auto record = MDLHeaderBytes + i * TestMDLBoneBytes;
+
+        writer.Name(bones[i].szName, TestMDLBoneNameBytes);
+        writer.Int32(bones[i].parent);
+
+        while (writer.Bytes().size() < record + TestMDLBoneValueOffset)
+            writer.UInt8(0);
+
+        writer.Vector(bones[i].position);
+        writer.Vector(bones[i].rotation);
+
+        while (writer.Bytes().size() < record + TestMDLBoneBytes)
+            writer.UInt8(0);
+    }
+
+    return std::move(writer.Bytes());
 }
 
 inline MDLAssetView TestMDLAsset(const std::vector<std::uint8_t>& file)
