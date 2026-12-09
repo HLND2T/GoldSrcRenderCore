@@ -75,6 +75,25 @@ constexpr std::size_t   MDLPackedFirstPartOffset = 6;
 constexpr std::size_t   MDLPackedPartLength      = 3;
 constexpr std::uint32_t MDLPackedMaxParts        = 4;
 
+//Remapped texture names (see ResolveMDLRemapTexture): the default name and its entries, then the prefix, the lengths
+//of the two named forms, the offset of the letter that marks a top color only name and that letter, and the offset of
+//each number with the characters it is read from.
+constexpr const char*  MDLRemapDefaultName   = "DM_Base.bmp";
+constexpr std::int32_t MDLRemapDefaultLow    = 160;
+constexpr std::int32_t MDLRemapDefaultMid    = 191;
+constexpr std::int32_t MDLRemapDefaultHigh   = 223;
+constexpr const char*  MDLRemapPrefix        = "Remap";
+constexpr std::size_t  MDLRemapPrefixLength  = 5;
+constexpr std::size_t  MDLRemapLowMidLength  = 18;
+constexpr std::size_t  MDLRemapLowHighLength = 22;
+constexpr std::size_t  MDLRemapKindOffset    = 5;
+constexpr char         MDLRemapLowMidKind    = 'c';
+constexpr std::size_t  MDLRemapLowOffset     = 7;
+constexpr std::size_t  MDLRemapMidOffset     = 11;
+constexpr std::size_t  MDLRemapHighOffset    = 15;
+constexpr std::size_t  MDLRemapNumberLength  = 3;
+constexpr std::int32_t MDLRemapDecimalBase   = 10;
+
 //Bone matrices (see MDLBone): the rows and columns of a Matrix4 and of its rotation part, and the half angles of
 //GoldSrc's AngleQuaternion.
 constexpr std::uint32_t MDLMatrixDimension         = 4;
@@ -756,15 +775,22 @@ std::int32_t ResolveMDLTexture(const MDLModel& model, std::uint32_t skin, std::i
     return texture;
 }
 
+static bool IsSameLetter(char a, char b)
+{
+    return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+}
+
+//Whether text starts with prefix, of length characters, in any case.
+static bool StartsWithInAnyCase(const std::string& text, const char* prefix, std::size_t length)
+{
+    return text.size() >= length && std::equal(prefix, prefix + length, text.begin(), IsSameLetter);
+}
+
 MDLPackedTexture ParseMDLPackedTextureName(const std::string& name)
 {
     MDLPackedTexture packed;
 
-    const bool bPacked = name.size() >= MDLPackedPrefixLength && std::equal(MDLPackedPrefix, MDLPackedPrefix + MDLPackedPrefixLength, name.begin(), [](char a, char b) {
-                             return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
-                         });
-
-    if (!bPacked)
+    if (!StartsWithInAnyCase(name, MDLPackedPrefix, MDLPackedPrefixLength))
         return packed;
 
     //Each part is read once a whole part fits in the name; a letter seen before keeps its first image.
@@ -797,6 +823,44 @@ MDLPackedTexture ParseMDLPackedTextureName(const std::string& name)
     }
 
     return packed;
+}
+
+//The number of a remapped texture name at offset (see ResolveMDLRemapTexture).
+static std::int32_t ReadMDLRemapNumber(const std::string& name, std::size_t offset)
+{
+    const auto   end      = offset + MDLRemapNumberLength;
+    const bool   bNegated = name[offset] == '-';
+    std::int32_t value    = 0;
+
+    for (auto i = bNegated ? offset + 1 : offset; i < end && std::isdigit(static_cast<unsigned char>(name[i])); ++i)
+        value = value * MDLRemapDecimalBase + (name[i] - '0');
+
+    return bNegated ? -value : value;
+}
+
+bool ResolveMDLRemapTexture(const std::string& name, MDLRemapTexture& remap)
+{
+    const auto defaultLength = std::strlen(MDLRemapDefaultName);
+
+    if (name.size() == defaultLength && StartsWithInAnyCase(name, MDLRemapDefaultName, defaultLength))
+    {
+        remap = {MDLRemapDefaultLow, MDLRemapDefaultMid, MDLRemapDefaultHigh};
+        return true;
+    }
+
+    if (!StartsWithInAnyCase(name, MDLRemapPrefix, MDLRemapPrefixLength))
+        return false;
+
+    const bool bLowMid  = name.size() == MDLRemapLowMidLength && IsSameLetter(name[MDLRemapKindOffset], MDLRemapLowMidKind);
+    const bool bLowHigh = name.size() == MDLRemapLowHighLength;
+
+    if (!bLowMid && !bLowHigh)
+        return false;
+
+    remap.low  = ReadMDLRemapNumber(name, MDLRemapLowOffset);
+    remap.mid  = ReadMDLRemapNumber(name, MDLRemapMidOffset);
+    remap.high = bLowHigh ? ReadMDLRemapNumber(name, MDLRemapHighOffset) : 0;
+    return true;
 }
 
 //Element (row, column) of a matrix, to write and to read.

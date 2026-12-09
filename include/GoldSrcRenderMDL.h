@@ -145,6 +145,17 @@ struct MDLPackedTexture
     std::uint32_t count{};
 };
 
+//The palette entries GoldSrc's studio renderer remaps to a player's colors in a texture (see ResolveMDLRemapTexture):
+//the top color gives its hue to entries low to mid, and the bottom color to entries mid + 1 to high, unless high is 0.
+//The entries keep their brightness and saturation, as PaletteHueReplace replaces only the hue. The values are as the
+//name writes them: they may lie outside the palette, which a reader clamps to.
+struct MDLRemapTexture
+{
+    std::int32_t low{};
+    std::int32_t mid{};
+    std::int32_t high{};
+};
+
 //A bone of the main file, in its default pose: position and rotation are mstudiobone_t::value[0..2] and value[3..5],
 //the values every animation of the bone adds its deltas to; the rotation is in radians, as the file stores it, about x,
 //y and z, which GoldSrc's AngleQuaternion turns into the rotation Rz(z) * Ry(y) * Rx(x). flags are the asset's or the
@@ -236,6 +247,15 @@ std::int32_t ResolveMDLTexture(const MDLModel& model, std::uint32_t skin, std::i
 
 //The packed images a texture name gives (see MDLPackedTexture); none for other names.
 MDLPackedTexture ParseMDLPackedTextureName(const std::string& name);
+
+//Whether a texture named name is remapped to a player's colors, as GoldSrc's studio renderer picks such textures, and
+//the entries it remaps (see MDLRemapTexture), in remap; remap is unchanged otherwise. Names compare in any case:
+//- "DM_Base.bmp" remaps entries 160 to 191 and 192 to 223;
+//- a name of 22 characters starting with "Remap", "Remap?_LLL_MMM_HHH.bmp", remaps low LLL, mid MMM and high HHH;
+//- a name of 18 characters starting with "Remapc", "Remapc_LLL_MMM.bmp", remaps low LLL and mid MMM, and high is 0.
+//Each number is read from its three characters: an optional '-', then digits up to the first other character. Other
+//characters of the name are not checked.
+bool ResolveMDLRemapTexture(const std::string& name, MDLRemapTexture& remap);
 
 //Builds the skeleton of an MDL asset in its default pose; the asset is fully validated first. Beyond ValidateMDLFile,
 //which GoldSrc's loader matches, the skeleton requires what chaining the bones needs: every parent before its child,
