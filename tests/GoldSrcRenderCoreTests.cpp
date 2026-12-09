@@ -1929,6 +1929,21 @@ static void TestStudioMaterialFileApply()
     const auto& requested = ImageRequests(model.textures[0], StudioMaterialImage::Replace);
     Require(requested.size() == 2 && requested[0].value == "good" && requested[0].bMipmap && requested[1].value == "missing" && !requested[1].bMipmap, "image requests in file order");
 
+    //Requests are numbered as GoldSrc's loader makes them: entity by entity, texture by texture, then image by image.
+    StudioMaterialFile ordered;
+    Require(ParseStudioMaterialFile(R"({ "classname" "studio_texture" "basetexture" "*" "normaltexture" "n" "replacetexture" "r" } { "classname" "studio_texture" "basetexture" "skin_a" "replacetexture" "x" })", ordered) == ErrorCode::None, "parse ordered requests");
+    Require(ApplyStudioMaterialFile(ordered, TestMDLAsset(test.bytes), model) == ErrorCode::None && model.textures.size() == TestMDLTextureCount, "apply ordered requests");
+
+    const auto& firstReplace  = ImageRequests(model.textures[0], StudioMaterialImage::Replace);
+    const auto& firstNormal   = ImageRequests(model.textures[0], StudioMaterialImage::Normal);
+    const auto& secondReplace = ImageRequests(model.textures[1], StudioMaterialImage::Replace);
+    const auto& secondNormal  = ImageRequests(model.textures[1], StudioMaterialImage::Normal);
+    Require(firstReplace.size() == 2 && firstNormal.size() == 1 && secondReplace.size() == 1 && secondNormal.size() == 1, "ordered request counts");
+
+    const std::array<std::uint32_t, 5> expectedOrders = {0, 1, 2, 3, 4};
+    const std::array<std::uint32_t, 5> actualOrders   = {firstReplace[0].order, firstNormal[0].order, secondReplace[0].order, secondNormal[0].order, firstReplace[1].order};
+    Require(expectedOrders == actualOrders, "requests numbered entity by entity, texture by texture, image by image");
+
     //The file cannot clear the model flags of the main file.
     auto outlined = test.bytes;
     PatchUInt32(outlined, TestMDLFlagsOffset, MDLModelOutline);

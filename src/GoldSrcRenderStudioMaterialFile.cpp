@@ -856,8 +856,14 @@ std::int32_t ResolveStudioMaterialRecord(const StudioMaterialRecordFlags& record
 }
 
 //Applies a studio_texture record to the textures it names, as GoldSrc's material loader does: flags first, then the
-//requests of its images, whose mipmapping follows the flags so far, the replace scale and the base specular.
-static void ApplyTextureRecord(const StudioMaterialTextureRecord& record, const std::vector<MDLTexture>& textures, std::vector<StudioMaterialFileTexture>& materials, std::vector<bool>& namedTextures)
+//requests of its images, whose mipmapping follows the flags so far, the replace scale and the base specular. requestCount
+//counts the image requests of the file so far, which numbers them (see StudioMaterialFileImage::order).
+static void ApplyTextureRecord(
+    const StudioMaterialTextureRecord&      record,
+    const std::vector<MDLTexture>&          textures,
+    std::vector<StudioMaterialFileTexture>& materials,
+    std::vector<bool>&                      namedTextures,
+    std::uint32_t&                          requestCount)
 {
     for (std::size_t i = 0; i < textures.size(); ++i)
     {
@@ -876,7 +882,7 @@ static void ApplyTextureRecord(const StudioMaterialTextureRecord& record, const 
         for (std::uint32_t j = 0; j < StudioMaterialImageCount; ++j)
         {
             if (!record.images[j].empty())
-                material.images[j].push_back({record.images[j], bMipmap});
+                material.images[j].push_back({record.images[j], bMipmap, requestCount++});
         }
 
         if (record.bReplaceScale)
@@ -934,6 +940,8 @@ ErrorCode ApplyStudioMaterialFile(const StudioMaterialFile& file, const MDLAsset
         materials.push_back(material);
     }
 
+    std::uint32_t requestCount = 0;
+
     for (const auto& record : file.textures)
     {
         if (records.textures.empty())
@@ -942,7 +950,7 @@ ErrorCode ApplyStudioMaterialFile(const StudioMaterialFile& file, const MDLAsset
             continue;
         }
 
-        ApplyTextureRecord(record, records.textures, materials, namedTextures);
+        ApplyTextureRecord(record, records.textures, materials, namedTextures, requestCount);
     }
 
     for (std::size_t i = 0; i < materials.size(); ++i)
