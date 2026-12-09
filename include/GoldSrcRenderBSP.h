@@ -109,7 +109,7 @@ struct BSPTextureAnimation
 //(see BSPTextureAnimationMode). sequence is the whole sequence of the group's slot, random tiling or not, and
 //sequenceFrame the slot's frame in it, from which the Stepped mode counts. frozenFrame and frozenAlternateFrame are
 //what the Frozen mode shows in each state of the entity: the base of the state's animation (see
-//BSPWorldTextureGroup::animation), or the frame a base named '-' picks for the group's surfaces.
+//BSPWorldTextureGroup::animation), or the frame a random tiling base (name prefix '-') picks for the group's surfaces.
 struct BSPTextureFixedFrames
 {
     BSPTextureAnimation sequence;
@@ -369,8 +369,8 @@ float GetBSPScrollOffset(float scrollSpeed, double sceneTime, std::uint32_t scro
 //cell, so every receiver and every replay picks the same frames. width and height are not 0.
 std::uint32_t GetBSPRandomTextureFrame(const std::int32_t (&textureMins)[BSPTextureAxes], std::uint32_t width, std::uint32_t height, std::uint32_t frameCount);
 
-//The binding and detail binding group shows in the animation state of its entity at sceneTime: its own slot's without
-//frames. Otherwise the Timed mode shows, of the state's animation (see BSPWorldTextureGroup::animation), frame
+//The binding and detail binding group shows in the animation state of its entity at sceneTime: its own slot's when it
+//has no animation frames. Otherwise the Timed mode shows, of the state's animation (see BSPWorldTextureGroup::animation), frame
 //floor(sceneTime * BSPTextureAnimationRate) modulo the frame count, computed in double precision, and the first frame
 //for times that are negative or not finite; the Frozen and Stepped modes show the fixed frames of the group (see
 //BSPTextureFixedFrames). group belongs to world.

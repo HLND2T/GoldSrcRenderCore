@@ -450,14 +450,17 @@ static BSPFaceTexture ResolveFaceTexture(const std::vector<BSPMiptex>& miptexes,
 //Animated miptex names, as GoldSrc's Mod_LoadTextures reads them: a prefix, '+' or '-' for random tiling, a frame
 //character, then the name the frames share. Frame characters '0' to '9' number the frames of a sequence, 'A' to 'J'
 //(without case) those of the alternate sequence.
-constexpr char          BSPAnimatedPrefix          = '+';
-constexpr char          BSPRandomTilingPrefix      = '-';
-constexpr std::uint32_t BSPAnimationFrameChar      = 1;
-constexpr std::uint32_t BSPAnimationNameOffset     = 2;
-constexpr std::uint32_t BSPMaxAnimationFrames      = 10;
-constexpr std::uint32_t BSPAnimationSequences      = 2;
-constexpr std::uint32_t BSPPrimarySequence         = 0;
-constexpr std::uint32_t BSPAlternateSequence       = 1;
+constexpr char          BSPAnimatedPrefix      = '+';
+constexpr char          BSPRandomTilingPrefix  = '-';
+constexpr std::uint32_t BSPAnimationFrameChar  = 1;
+constexpr std::uint32_t BSPAnimationNameOffset = 2;
+constexpr std::uint32_t BSPMaxAnimationFrames  = 10;
+constexpr std::uint32_t BSPAnimationSequences  = 2;
+constexpr std::uint32_t BSPPrimarySequence     = 0;
+constexpr std::uint32_t BSPAlternateSequence   = 1;
+
+//The frame a sequence starts from, the base of the alternate state.
+constexpr std::uint32_t BSPFirstSequenceFrame      = 0;
 constexpr char          BSPFirstFrameChar          = '0';
 constexpr char          BSPFirstAlternateFrameChar = 'A';
 
@@ -480,7 +483,7 @@ struct BSPSlotAnimation
 {
     BSPTextureAnimation own;
     BSPTextureAnimation other;
-    std::uint32_t       frame{};
+    std::uint32_t       sequenceFrame{};
 };
 
 //Bound miptexes named with an animated prefix and a frame character take part in sequences: Mod_LoadTextures sequences
@@ -608,14 +611,14 @@ static BSPTextureAnimation ResolveBSPAnimation(const BSPMiptex& base, const BSPT
     return {sequence.firstFrame + GetBSPRandomTextureFrame(textureMins, base.width, base.height, sequence.frameCount), 1};
 }
 
-//The frame the Frozen mode shows from base, frame baseFrame of sequence, whose surface shows resolved (see
-//ResolveBSPAnimation): the one a random tiling base picks, otherwise the base itself.
-static std::uint32_t FreezeBSPAnimation(const BSPMiptex& base, const BSPTextureAnimation& sequence, std::uint32_t baseFrame, const BSPTextureAnimation& resolved)
+//Index in BSPWorld::textureFrames of the frame the Frozen mode shows from base, frame baseSequenceFrame of sequence,
+//whose surface shows resolved (see ResolveBSPAnimation): the one a random tiling base picks, otherwise the base itself.
+static std::uint32_t ResolveFrozenBSPFrame(const BSPMiptex& base, const BSPTextureAnimation& sequence, std::uint32_t baseSequenceFrame, const BSPTextureAnimation& resolved)
 {
     if (base.szName[0] == BSPRandomTilingPrefix)
         return resolved.firstFrame;
 
-    return sequence.firstFrame + baseFrame;
+    return sequence.firstFrame + baseSequenceFrame;
 }
 
 static bool SameBSPAnimation(const BSPTextureAnimation& a, const BSPTextureAnimation& b)
@@ -1704,8 +1707,8 @@ ErrorCode BuildBSPWorld(const BSPAssetView& asset, BSPWorld& world)
 
                 pending.animation   = ResolveBSPAnimation(base, sequences.own, pending.extents.textureMins);
                 fixed.sequence      = sequences.own;
-                fixed.sequenceFrame = sequences.frame;
-                fixed.frozenFrame   = FreezeBSPAnimation(base, sequences.own, sequences.frame, pending.animation);
+                fixed.sequenceFrame = sequences.sequenceFrame;
+                fixed.frozenFrame   = ResolveFrozenBSPFrame(base, sequences.own, sequences.sequenceFrame, pending.animation);
 
                 pending.alternateAnimation = pending.animation;
                 fixed.frozenAlternateFrame = fixed.frozenFrame;
@@ -1715,7 +1718,7 @@ ErrorCode BuildBSPWorld(const BSPAssetView& asset, BSPWorld& world)
                     const auto& otherBase = miptexes[frameSlots[sequences.other.firstFrame]];
 
                     pending.alternateAnimation = ResolveBSPAnimation(otherBase, sequences.other, pending.extents.textureMins);
-                    fixed.frozenAlternateFrame = FreezeBSPAnimation(otherBase, sequences.other, 0, pending.alternateAnimation);
+                    fixed.frozenAlternateFrame = ResolveFrozenBSPFrame(otherBase, sequences.other, BSPFirstSequenceFrame, pending.alternateAnimation);
                 }
             }
 

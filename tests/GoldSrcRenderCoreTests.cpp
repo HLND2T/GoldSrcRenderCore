@@ -407,11 +407,11 @@ static void TestBSPAnimatedTextures()
     constexpr std::uint32_t            s_ThreeSteps = 3;
     constexpr BSPTextureAnimationState s_Frozen{BSPTextureAnimationMode::Frozen};
     constexpr BSPTextureAnimationState s_FrozenAlternate{BSPTextureAnimationMode::Frozen, true};
-    constexpr BSPTextureAnimationState s_NoStep{BSPTextureAnimationMode::Stepped};
-    constexpr BSPTextureAnimationState s_AlternateNoStep{BSPTextureAnimationMode::Stepped, true};
-    constexpr BSPTextureAnimationState s_OneStepState{BSPTextureAnimationMode::Stepped, false, s_OneStep};
-    constexpr BSPTextureAnimationState s_ThreeStepState{BSPTextureAnimationMode::Stepped, false, s_ThreeSteps};
-    constexpr BSPTextureAnimationState s_MostStepState{BSPTextureAnimationMode::Stepped, false, std::numeric_limits<std::uint32_t>::max()};
+    constexpr BSPTextureAnimationState s_SteppedNone{BSPTextureAnimationMode::Stepped};
+    constexpr BSPTextureAnimationState s_SteppedAlternate{BSPTextureAnimationMode::Stepped, true};
+    constexpr BSPTextureAnimationState s_SteppedOne{BSPTextureAnimationMode::Stepped, false, s_OneStep};
+    constexpr BSPTextureAnimationState s_SteppedThree{BSPTextureAnimationMode::Stepped, false, s_ThreeSteps};
+    constexpr BSPTextureAnimationState s_SteppedMax{BSPTextureAnimationMode::Stepped, false, std::numeric_limits<std::uint32_t>::max()};
 
     const auto& floor2Group = world.textureGroups[s_Floor2Group];
     const auto& grateGroup  = world.textureGroups[s_GrateGroup];
@@ -419,13 +419,13 @@ static void TestBSPAnimatedTextures()
     Require(SelectBSPTextureFrame(world, floorGroup, s_Frozen, s_SecondFrameTime).binding == floorBinding, "a frozen face shows its own texture");
     Require(SelectBSPTextureFrame(world, floor2Group, s_Frozen, s_FirstFrameTime).binding == floor2Binding, "a frozen face of a later frame shows that frame");
     Require(SelectBSPTextureFrame(world, floor2Group, s_FrozenAlternate, s_FirstFrameTime).binding == floor2Binding, "without alternate frames the frozen alternate state shows the face's own texture");
-    Require(SelectBSPTextureFrame(world, floorGroup, s_NoStep, s_SecondFrameTime).binding == floorBinding, "no step shows the face's own texture");
-    Require(SelectBSPTextureFrame(world, floorGroup, s_OneStepState, s_FirstFrameTime).binding == floor2Binding, "a step shows the next frame");
-    Require(SelectBSPTextureFrame(world, floor2Group, s_OneStepState, s_SecondFrameTime).binding == floorBinding, "steps wrap around the sequence");
-    Require(SelectBSPTextureFrame(world, floorGroup, s_ThreeStepState, s_FirstFrameTime).binding == floor2Binding, "steps count around the sequence");
-    Require(SelectBSPTextureFrame(world, floorGroup, s_MostStepState, s_FirstFrameTime).binding == floor2Binding, "the most steps stay in the sequence");
+    Require(SelectBSPTextureFrame(world, floorGroup, s_SteppedNone, s_SecondFrameTime).binding == floorBinding, "zero steps show the face's own texture");
+    Require(SelectBSPTextureFrame(world, floorGroup, s_SteppedOne, s_FirstFrameTime).binding == floor2Binding, "a step shows the next frame");
+    Require(SelectBSPTextureFrame(world, floor2Group, s_SteppedOne, s_SecondFrameTime).binding == floorBinding, "steps wrap around the sequence");
+    Require(SelectBSPTextureFrame(world, floorGroup, s_SteppedThree, s_FirstFrameTime).binding == floor2Binding, "steps count around the sequence");
+    Require(SelectBSPTextureFrame(world, floorGroup, s_SteppedMax, s_FirstFrameTime).binding == floor2Binding, "the largest step count stays in the sequence");
 
-    for (const auto& state : {s_Frozen, s_OneStepState})
+    for (const auto& state : {s_Frozen, s_SteppedOne})
         Require(SelectBSPTextureFrame(world, grateGroup, state, s_SecondFrameTime).binding == grateBinding, "a still group shows its own slot in every mode");
 
     BSPWorld alternateWorld;
@@ -442,7 +442,7 @@ static void TestBSPAnimatedTextures()
     Require(SelectBSPTextureFrame(alternateWorld, alternateFloor, s_FrozenAlternate, s_SecondFrameTime).binding == grateBinding, "the frozen alternate state shows the first alternate frame");
     Require(SelectBSPTextureFrame(alternateWorld, alternateGrate, s_FrozenAlternate, s_SecondFrameTime).binding == floorBinding, "the frozen alternate state of an alternate frame shows the first frame");
     Require(SelectBSPTextureFrame(alternateWorld, alternateGrate, s_Frozen, s_FirstFrameTime).binding == grateBinding, "a frozen alternate frame shows its own texture");
-    Require(SelectBSPTextureFrame(alternateWorld, alternateFloor, s_AlternateNoStep, s_SecondFrameTime).binding == floorBinding, "steps ignore the alternate state");
+    Require(SelectBSPTextureFrame(alternateWorld, alternateFloor, s_SteppedAlternate, s_SecondFrameTime).binding == floorBinding, "steps ignore the alternate state");
 
     BSPWorld lowerWorld;
     buildWorld({{"floor", "+0lab"}, {"{grate", "+alab"}}, lowerWorld);
@@ -487,12 +487,12 @@ static void TestBSPAnimatedTextures()
 
         const auto picked = randomWorld.textureFrames[frame].binding;
         Require(SelectBSPTextureFrame(randomWorld, group, s_Frozen, s_SecondFrameTime).binding == picked, "a frozen random tiling surface keeps the frame its cell picks");
-        Require(SelectBSPTextureFrame(randomWorld, group, s_FrozenAlternate, s_SecondFrameTime).binding == picked, "so does its frozen alternate state");
+        Require(SelectBSPTextureFrame(randomWorld, group, s_FrozenAlternate, s_SecondFrameTime).binding == picked, "a frozen random tiling surface keeps that frame in the alternate state too");
     }
 
     const auto& randomFloor2 = randomWorld.textureGroups[s_Floor2Group];
-    Require(SelectBSPTextureFrame(randomWorld, randomFloor2, s_NoStep, s_FirstFrameTime).binding == floor2Binding, "a random tiling surface steps from its own texture");
-    Require(SelectBSPTextureFrame(randomWorld, randomFloor2, s_OneStepState, s_FirstFrameTime).binding == floorBinding, "and wraps around its whole sequence");
+    Require(SelectBSPTextureFrame(randomWorld, randomFloor2, s_SteppedNone, s_FirstFrameTime).binding == floor2Binding, "a random tiling surface steps from its own texture");
+    Require(SelectBSPTextureFrame(randomWorld, randomFloor2, s_SteppedOne, s_FirstFrameTime).binding == floorBinding, "a random tiling surface steps through its whole sequence");
 
     constexpr std::uint32_t s_CellRepeat   = 20;
     constexpr std::uint32_t s_FrameCount   = 7;
