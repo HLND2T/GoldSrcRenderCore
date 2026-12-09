@@ -1145,6 +1145,54 @@ static void TestMDLPackedTextureNames()
     Require(ParseMDLPackedTextureName("Packed_").count == 0 && ParseMDLPackedTextureName("Packed_D").count == 0, "incomplete parts");
 }
 
+//The entries of the remapped texture names of TestMDLRemapTextureNames.
+constexpr std::int32_t TestRemapDefaultLow  = 160;
+constexpr std::int32_t TestRemapDefaultMid  = 191;
+constexpr std::int32_t TestRemapDefaultHigh = 223;
+constexpr std::int32_t TestRemapLow         = 16;
+constexpr std::int32_t TestRemapMid         = 127;
+constexpr std::int32_t TestRemapHigh        = 255;
+constexpr std::int32_t TestRemapNegative    = -12;
+constexpr std::int32_t TestRemapUntouched   = 7;
+
+static bool IsSameRemap(const MDLRemapTexture& remap, std::int32_t low, std::int32_t mid, std::int32_t high)
+{
+    return remap.low == low && remap.mid == mid && remap.high == high;
+}
+
+//Remapped texture names give their palette entries, as GoldSrc's studio renderer picks them.
+static void TestMDLRemapTextureNames()
+{
+    MDLRemapTexture remap;
+    Require(ResolveMDLRemapTexture("DM_Base.bmp", remap) && IsSameRemap(remap, TestRemapDefaultLow, TestRemapDefaultMid, TestRemapDefaultHigh), "the default name");
+    Require(ResolveMDLRemapTexture("dm_base.BMP", remap) && IsSameRemap(remap, TestRemapDefaultLow, TestRemapDefaultMid, TestRemapDefaultHigh), "the default name in any case");
+
+    Require(ResolveMDLRemapTexture("Remap1_016_127_255.bmp", remap) && IsSameRemap(remap, TestRemapLow, TestRemapMid, TestRemapHigh), "low, mid and high");
+    Require(ResolveMDLRemapTexture("remapC_016_127.bmp", remap) && IsSameRemap(remap, TestRemapLow, TestRemapMid, 0), "low and mid, the letter in any case");
+    Require(ResolveMDLRemapTexture("Remapc_016_127_255", remap) && IsSameRemap(remap, TestRemapLow, TestRemapMid, 0), "a name of the low and mid length has no high");
+    Require(ResolveMDLRemapTexture("Remap1_-12_0x9_255.bmp", remap) && IsSameRemap(remap, TestRemapNegative, 0, TestRemapHigh), "a sign, and digits up to another character");
+    Require(ResolveMDLRemapTexture("Remapx_016_127_255.txt", remap) && IsSameRemap(remap, TestRemapLow, TestRemapMid, TestRemapHigh), "other characters are not checked");
+
+    //A name ends at its first null character.
+    const std::string defaultWithTail("DM_Base.bmp\0x", sizeof("DM_Base.bmp\0x") - 1);
+    const std::string remapWithTail("Remap1_016_127_255.bmp\0tail", sizeof("Remap1_016_127_255.bmp\0tail") - 1);
+    const std::string cutPrefix("Remap\0_016_127_255.bmp", sizeof("Remap\0_016_127_255.bmp") - 1);
+
+    Require(ResolveMDLRemapTexture(defaultWithTail, remap) && IsSameRemap(remap, TestRemapDefaultLow, TestRemapDefaultMid, TestRemapDefaultHigh), "the default name before a null character");
+    Require(ResolveMDLRemapTexture(remapWithTail, remap) && IsSameRemap(remap, TestRemapLow, TestRemapMid, TestRemapHigh), "a remapped name before a null character");
+
+    MDLRemapTexture cut{TestRemapUntouched, TestRemapUntouched, TestRemapUntouched};
+    Require(!ResolveMDLRemapTexture(cutPrefix, cut) && IsSameRemap(cut, TestRemapUntouched, TestRemapUntouched, TestRemapUntouched), "a name cut by a null character");
+
+    const char* const notRemapped[] = {"skin_a", "Remap", "DM_Base.bmpx", "DM_Base", "Remap1_016_127.bmp", "Remapc_016_127.bmpx", "Remap1_016_127_255.bmpx", "XRemap_016_127_255.bmp"};
+
+    for (const auto* szName : notRemapped)
+    {
+        MDLRemapTexture untouched{TestRemapUntouched, TestRemapUntouched, TestRemapUntouched};
+        Require(!ResolveMDLRemapTexture(szName, untouched) && IsSameRemap(untouched, TestRemapUntouched, TestRemapUntouched, TestRemapUntouched), szName);
+    }
+}
+
 //Axes and matrix layout of the skeleton tests (see Matrix4: row-major, translation in the last column).
 constexpr std::size_t TestAxisCount         = 3;
 constexpr std::size_t TestAxisX             = 0;
@@ -1945,6 +1993,7 @@ int main()
     TestMDLBuild();
     TestMDLTextureResolve();
     TestMDLPackedTextureNames();
+    TestMDLRemapTextureNames();
     TestMDLSkeleton();
     TestMDLSkeletonSignature();
     TestMDLBindPoseEquivalence();
