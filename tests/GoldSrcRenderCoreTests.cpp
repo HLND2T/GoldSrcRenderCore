@@ -1975,6 +1975,32 @@ static void TestStudioMaterialValues()
     Require(ListPaths("dir./a") == std::vector<std::string>{"gfx/dir./a.tga"} && ListPaths("a.") == std::vector<std::string>{"gfx/a..tga"}, "dots that start no extension");
 }
 
+//Every parameter reads back what was set, from its own member: each is set to values no other parameter has.
+static void TestStudioShadingParamRoundTrip()
+{
+    const auto MakeValues = [](const StudioShadingKey& key) {
+        std::array<float, StudioMaterialMaxValues> values{};
+
+        for (std::uint32_t i = 0; i < key.valueCount; ++i)
+            values[i] = static_cast<float>(static_cast<std::uint32_t>(key.param) * StudioMaterialMaxValues + i + 1);
+
+        return values;
+    };
+
+    StudioShadingParams params;
+
+    for (const auto& key : StudioShadingKeys)
+        SetStudioShadingParam(params, key.param, MakeValues(key).data());
+
+    for (const auto& key : StudioShadingKeys)
+    {
+        std::array<float, StudioMaterialMaxValues> values{};
+        GetStudioShadingParam(params, key.param, values.data());
+
+        Require(MakeValues(key) == values, key.szKey);
+    }
+}
+
 int main()
 {
     TestBSPWorldBuild();
@@ -2004,6 +2030,7 @@ int main()
     TestStudioMaterialFileApply();
     TestStudioMaterialRecords();
     TestStudioMaterialValues();
+    TestStudioShadingParamRoundTrip();
 
     std::cout << "GoldSrcRenderCore BSP, MDL and material file tests passed\n";
 

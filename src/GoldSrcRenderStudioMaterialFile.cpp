@@ -236,6 +236,53 @@ void SetStudioShadingParam(StudioShadingParams& params, StudioShadingParam param
     }
 }
 
+static void CopyVector(const Vector2& vector, float* pValues)
+{
+    pValues[0] = vector.x;
+    pValues[1] = vector.y;
+}
+
+static void CopyVector(const Vector3& vector, float* pValues)
+{
+    pValues[0] = vector.x;
+    pValues[1] = vector.y;
+    pValues[2] = vector.z;
+}
+
+void GetStudioShadingParam(const StudioShadingParams& params, StudioShadingParam param, float* pValues)
+{
+    using Param = StudioShadingParam;
+
+    switch (param)
+    {
+        case Param::CelshadeSpecular: std::copy_n(params.celshadeSpecular.begin(), params.celshadeSpecular.size(), pValues); break;
+        case Param::CelshadeMidpoint: pValues[0] = params.celshadeMidpoint; break;
+        case Param::CelshadeSoftness: pValues[0] = params.celshadeSoftness; break;
+        case Param::CelshadeShadowColor: CopyVector(params.celshadeShadowColor, pValues); break;
+        case Param::CelshadeHeadOffset: CopyVector(params.celshadeHeadOffset, pValues); break;
+        case Param::CelshadeLightdirAdjust: CopyVector(params.celshadeLightdirAdjust, pValues); break;
+        case Param::OutlineSize: pValues[0] = params.outlineSize; break;
+        case Param::OutlineDark: pValues[0] = params.outlineDark; break;
+        case Param::RimlightPower: pValues[0] = params.rimlightPower; break;
+        case Param::RimlightSmooth: pValues[0] = params.rimlightSmooth; break;
+        case Param::RimlightSmooth2: CopyVector(params.rimlightSmooth2, pValues); break;
+        case Param::RimlightColor: CopyVector(params.rimlightColor, pValues); break;
+        case Param::RimdarkPower: pValues[0] = params.rimdarkPower; break;
+        case Param::RimdarkSmooth: pValues[0] = params.rimdarkSmooth; break;
+        case Param::RimdarkSmooth2: CopyVector(params.rimdarkSmooth2, pValues); break;
+        case Param::RimdarkColor: CopyVector(params.rimdarkColor, pValues); break;
+        case Param::HairSpecularExp: pValues[0] = params.hairSpecularExp; break;
+        case Param::HairSpecularIntensity: CopyVector(params.hairSpecularIntensity, pValues); break;
+        case Param::HairSpecularNoise: std::copy_n(params.hairSpecularNoise.begin(), params.hairSpecularNoise.size(), pValues); break;
+        case Param::HairSpecularExp2: pValues[0] = params.hairSpecularExp2; break;
+        case Param::HairSpecularIntensity2: CopyVector(params.hairSpecularIntensity2, pValues); break;
+        case Param::HairSpecularNoise2: std::copy_n(params.hairSpecularNoise2.begin(), params.hairSpecularNoise2.size(), pValues); break;
+        case Param::HairSpecularSmooth: CopyVector(params.hairSpecularSmooth, pValues); break;
+        case Param::HairShadowOffset: CopyVector(params.hairShadowOffset, pValues); break;
+        default: break;
+    }
+}
+
 //The tokens of an entity text, read one at a time as GoldSrc's COM_Parse reads them.
 class CEntityTokenizer
 {
