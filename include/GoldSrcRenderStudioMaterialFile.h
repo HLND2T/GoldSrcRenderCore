@@ -165,12 +165,16 @@ struct StudioMaterialFile
     std::vector<StudioMaterialDiagnostic>    diagnostics;
 };
 
-//An image a studio_texture entity names for a texture: its value as the file writes it, and whether the texture is
-//mipmapped, which the texture's flags decide (no MDLTextureNoMips) as they stand after the entity's flags.
+//An image a studio_texture entity names for a texture: its value as the file writes it, whether the texture is
+//mipmapped, which the texture's flags decide (no MDLTextureNoMips) as they stand after the entity's flags, and its place
+//among every image request of the file, counted from zero in the order GoldSrc's loader loads them: entity by entity,
+//for each texture the entity names in texture order, its replace, normal, parallax and specular images. A caller that
+//caches images by path loads them in this order to keep the mipmapping of the request GoldSrc loads first.
 struct StudioMaterialFileImage
 {
-    std::string value;
-    bool        bMipmap{};
+    std::string   value;
+    bool          bMipmap{};
+    std::uint32_t order{};
 };
 
 //What a material file sets for one texture of the texture header: its flags, starting from the file's; for each image,
