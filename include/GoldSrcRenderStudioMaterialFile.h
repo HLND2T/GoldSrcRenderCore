@@ -216,6 +216,10 @@ bool ParseStudioMaterialValues(const char* szText, std::uint32_t count, bool bCo
 //Sets parameter param of params from the values its key reads (see StudioShadingKey).
 void SetStudioShadingParam(StudioShadingParams& params, StudioShadingParam param, const float* pValues);
 
+//Writes parameter param of params into pValues, as many values as its key reads (see StudioShadingKey): the inverse of
+//SetStudioShadingParam.
+void GetStudioShadingParam(const StudioShadingParams& params, StudioShadingParam param, float* pValues);
+
 //Sets in flags the flag of kind that value names, or clears it when value is that name after a '-'. Names are case
 //sensitive; other values leave flags unchanged.
 void ApplyStudioMaterialFlag(StudioMaterialFlagKind kind, const std::string& value, std::uint32_t& flags);

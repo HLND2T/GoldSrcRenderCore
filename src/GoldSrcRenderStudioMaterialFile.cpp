@@ -8,6 +8,10 @@
 #include <cstring>
 #include <utility>
 
+//strtof_l and _strtof_l, which read numbers in a given locale.
+#include <locale.h>
+#include <stdlib.h>
+
 namespace GoldSrcRender
 {
 //Tokens of an entity text, as GoldSrc's COM_Parse cuts them: the longest token it keeps, the longest key or classname
@@ -183,6 +187,65 @@ void ApplyStudioMaterialFlag(StudioMaterialFlagKind kind, const std::string& val
     }
 }
 
+//The C locale, in which GoldSrc reads numbers, whatever locale the process has set: created once, never freed.
+#ifdef _WIN32
+using NumberLocale = _locale_t;
+
+static NumberLocale GetNumberLocale()
+{
+    static const NumberLocale s_Locale = _create_locale(LC_NUMERIC, "C");
+    return s_Locale;
+}
+
+static float ReadLocaleFloat(const char* szText, char** ppEnd)
+{
+    return _strtof_l(szText, ppEnd, GetNumberLocale());
+}
+#else
+using NumberLocale = locale_t;
+
+static NumberLocale GetNumberLocale()
+{
+    static const NumberLocale s_Locale = newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(nullptr));
+    return s_Locale;
+}
+
+static float ReadLocaleFloat(const char* szText, char** ppEnd)
+{
+    return strtof_l(szText, ppEnd, GetNumberLocale());
+}
+#endif
+
+//The white space a scanf directive skips in the C locale.
+constexpr const char* ScanWhiteSpace = " \t\n\v\f\r";
+
+//Reads up to maxCount numbers, separated by white space, from szText into pValues, as sscanf reads them with a "%f" per
+//number in the C locale: how many it reads, EOF when the text ends before the first.
+static int ScanNumbers(const char* szText, std::uint32_t maxCount, float* pValues)
+{
+    int read = 0;
+
+    for (std::uint32_t i = 0; i < maxCount; ++i)
+    {
+        szText += std::strspn(szText, ScanWhiteSpace);
+
+        if (!*szText)
+            return read ? read : EOF;
+
+        char*       pEnd  = nullptr;
+        const float value = ReadLocaleFloat(szText, &pEnd);
+
+        if (pEnd == szText)
+            return read;
+
+        pValues[i] = value;
+        szText     = pEnd;
+        ++read;
+    }
+
+    return read;
+}
+
 bool ParseStudioMaterialValues(const char* szText, std::uint32_t count, bool bColor, float* pValues)
 {
     std::array<float, StudioMaterialMaxValues> parsed{};
@@ -191,9 +254,7 @@ bool ParseStudioMaterialValues(const char* szText, std::uint32_t count, bool bCo
         return false;
 
     //Exactly count numbers: GoldSrc's sscanf reads up to four, and any other count fails.
-    static_assert(StudioMaterialMaxValues == 4, "the format reads StudioMaterialMaxValues numbers");
-
-    if (std::sscanf(szText, "%f %f %f %f", &parsed[0], &parsed[1], &parsed[2], &parsed[3]) != static_cast<int>(count))
+    if (ScanNumbers(szText, StudioMaterialMaxValues, parsed.data()) != static_cast<int>(count))
         return false;
 
     for (std::uint32_t i = 0; i < count; ++i)
@@ -232,6 +293,53 @@ void SetStudioShadingParam(StudioShadingParams& params, StudioShadingParam param
         case Param::HairSpecularNoise2: std::copy_n(pValues, params.hairSpecularNoise2.size(), params.hairSpecularNoise2.begin()); break;
         case Param::HairSpecularSmooth: params.hairSpecularSmooth = {pValues[0], pValues[1]}; break;
         case Param::HairShadowOffset: params.hairShadowOffset = {pValues[0], pValues[1]}; break;
+        default: break;
+    }
+}
+
+static void CopyVector(const Vector2& vector, float* pValues)
+{
+    pValues[0] = vector.x;
+    pValues[1] = vector.y;
+}
+
+static void CopyVector(const Vector3& vector, float* pValues)
+{
+    pValues[0] = vector.x;
+    pValues[1] = vector.y;
+    pValues[2] = vector.z;
+}
+
+void GetStudioShadingParam(const StudioShadingParams& params, StudioShadingParam param, float* pValues)
+{
+    using Param = StudioShadingParam;
+
+    switch (param)
+    {
+        case Param::CelshadeSpecular: std::copy_n(params.celshadeSpecular.begin(), params.celshadeSpecular.size(), pValues); break;
+        case Param::CelshadeMidpoint: pValues[0] = params.celshadeMidpoint; break;
+        case Param::CelshadeSoftness: pValues[0] = params.celshadeSoftness; break;
+        case Param::CelshadeShadowColor: CopyVector(params.celshadeShadowColor, pValues); break;
+        case Param::CelshadeHeadOffset: CopyVector(params.celshadeHeadOffset, pValues); break;
+        case Param::CelshadeLightdirAdjust: CopyVector(params.celshadeLightdirAdjust, pValues); break;
+        case Param::OutlineSize: pValues[0] = params.outlineSize; break;
+        case Param::OutlineDark: pValues[0] = params.outlineDark; break;
+        case Param::RimlightPower: pValues[0] = params.rimlightPower; break;
+        case Param::RimlightSmooth: pValues[0] = params.rimlightSmooth; break;
+        case Param::RimlightSmooth2: CopyVector(params.rimlightSmooth2, pValues); break;
+        case Param::RimlightColor: CopyVector(params.rimlightColor, pValues); break;
+        case Param::RimdarkPower: pValues[0] = params.rimdarkPower; break;
+        case Param::RimdarkSmooth: pValues[0] = params.rimdarkSmooth; break;
+        case Param::RimdarkSmooth2: CopyVector(params.rimdarkSmooth2, pValues); break;
+        case Param::RimdarkColor: CopyVector(params.rimdarkColor, pValues); break;
+        case Param::HairSpecularExp: pValues[0] = params.hairSpecularExp; break;
+        case Param::HairSpecularIntensity: CopyVector(params.hairSpecularIntensity, pValues); break;
+        case Param::HairSpecularNoise: std::copy_n(params.hairSpecularNoise.begin(), params.hairSpecularNoise.size(), pValues); break;
+        case Param::HairSpecularExp2: pValues[0] = params.hairSpecularExp2; break;
+        case Param::HairSpecularIntensity2: CopyVector(params.hairSpecularIntensity2, pValues); break;
+        case Param::HairSpecularNoise2: std::copy_n(params.hairSpecularNoise2.begin(), params.hairSpecularNoise2.size(), pValues); break;
+        case Param::HairSpecularSmooth: CopyVector(params.hairSpecularSmooth, pValues); break;
+        case Param::HairShadowOffset: CopyVector(params.hairShadowOffset, pValues); break;
         default: break;
     }
 }
@@ -520,9 +628,7 @@ static bool TryReadEntityValues(const StudioMaterialEntity& entity, const char* 
 //empty value.
 static int ParseReplaceScales(const std::string& value, float (&scales)[StudioAxisScaleValues])
 {
-    static_assert(StudioAxisScaleValues == 2, "the format reads StudioAxisScaleValues numbers");
-
-    return value.empty() ? 0 : std::sscanf(value.c_str(), "%f %f", &scales[0], &scales[1]);
+    return value.empty() ? 0 : ScanNumbers(value.c_str(), StudioAxisScaleValues, scales);
 }
 
 static void ReadTextureRecord(const StudioMaterialEntity& entity, StudioMaterialFile& file)
