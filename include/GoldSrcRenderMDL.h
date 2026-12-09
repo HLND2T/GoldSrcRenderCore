@@ -148,7 +148,7 @@ struct MDLPackedTexture
 //The palette entries GoldSrc's studio renderer remaps to a player's colors in a texture (see ResolveMDLRemapTexture):
 //the top color gives its hue to entries low to mid, and the bottom color to entries mid + 1 to high, unless high is 0.
 //The entries keep their brightness and saturation, as PaletteHueReplace replaces only the hue. The values are as the
-//name writes them: they may lie outside the palette, which a reader clamps to.
+//name writes them and may lie outside the palette: callers check them before indexing it, as GoldSrc does not.
 struct MDLRemapTexture
 {
     std::int32_t low{};
@@ -254,7 +254,7 @@ MDLPackedTexture ParseMDLPackedTextureName(const std::string& name);
 //- a name of 22 characters starting with "Remap", "Remap?_LLL_MMM_HHH.bmp", remaps low LLL, mid MMM and high HHH;
 //- a name of 18 characters starting with "Remapc", "Remapc_LLL_MMM.bmp", remaps low LLL and mid MMM, and high is 0.
 //Each number is read from its three characters: an optional '-', then digits up to the first other character. Other
-//characters of the name are not checked.
+//characters of the name are not checked. The name ends at its first null character, as a texture's name does.
 bool ResolveMDLRemapTexture(const std::string& name, MDLRemapTexture& remap);
 
 //Builds the skeleton of an MDL asset in its default pose; the asset is fully validated first. Beyond ValidateMDLFile,

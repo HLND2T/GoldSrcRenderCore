@@ -79,6 +79,7 @@ constexpr std::uint32_t MDLPackedMaxParts        = 4;
 //of the two named forms, the offset of the letter that marks a top color only name and that letter, and the offset of
 //each number with the characters it is read from.
 constexpr const char*  MDLRemapDefaultName   = "DM_Base.bmp";
+constexpr std::size_t  MDLRemapDefaultLength = 11;
 constexpr std::int32_t MDLRemapDefaultLow    = 160;
 constexpr std::int32_t MDLRemapDefaultMid    = 191;
 constexpr std::int32_t MDLRemapDefaultHigh   = 223;
@@ -775,6 +776,7 @@ std::int32_t ResolveMDLTexture(const MDLModel& model, std::uint32_t skin, std::i
     return texture;
 }
 
+//Whether a and b are the same letter in any case, or the same other character.
 static bool IsSameLetter(char a, char b)
 {
     return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
@@ -838,11 +840,11 @@ static std::int32_t ReadMDLRemapNumber(const std::string& name, std::size_t offs
     return bNegated ? -value : value;
 }
 
-bool ResolveMDLRemapTexture(const std::string& name, MDLRemapTexture& remap)
+bool ResolveMDLRemapTexture(const std::string& fullName, MDLRemapTexture& remap)
 {
-    const auto defaultLength = std::strlen(MDLRemapDefaultName);
+    const auto name = fullName.substr(0, fullName.find('\0'));
 
-    if (name.size() == defaultLength && StartsWithInAnyCase(name, MDLRemapDefaultName, defaultLength))
+    if (name.size() == MDLRemapDefaultLength && StartsWithInAnyCase(name, MDLRemapDefaultName, MDLRemapDefaultLength))
     {
         remap = {MDLRemapDefaultLow, MDLRemapDefaultMid, MDLRemapDefaultHigh};
         return true;
