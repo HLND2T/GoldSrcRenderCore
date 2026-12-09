@@ -3,14 +3,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <clocale>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
-
-//strtof_l and _strtof_l, which read numbers in a given locale.
-#include <locale.h>
-#include <stdlib.h>
 
 namespace GoldSrcRender
 {
@@ -187,7 +185,9 @@ void ApplyStudioMaterialFlag(StudioMaterialFlagKind kind, const std::string& val
     }
 }
 
-//The C locale, in which GoldSrc reads numbers, whatever locale the process has set: created once, never freed.
+//The C locale, in which GoldSrc reads numbers, whatever locale the process has set: created once, never freed. Its
+//functions are POSIX's newlocale and strtof_l, or the CRT's _create_locale and _strtof_l on Windows, which <clocale> and
+//<cstdlib> declare there and with glibc.
 #ifdef _WIN32
 using NumberLocale = _locale_t;
 
