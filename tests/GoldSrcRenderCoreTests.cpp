@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <climits>
+#include <clocale>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -1975,14 +1976,53 @@ static void TestStudioMaterialValues()
     Require(ListPaths("dir./a") == std::vector<std::string>{"gfx/dir./a.tga"} && ListPaths("a.") == std::vector<std::string>{"gfx/a..tga"}, "dots that start no extension");
 }
 
-//Every parameter reads back what was set, from its own member: each is set to values no other parameter has.
+//Locales that write numbers with a decimal comma, by their names on Linux and on Windows.
+constexpr const char* s_DecimalCommaLocales[] = {"de_DE.UTF-8", "de_DE", "fr_FR.UTF-8", "German_Germany.1252", "de-DE"};
+
+//Numbers are read with a decimal point, as GoldSrc reads them, whatever locale the process has set.
+static void TestStudioMaterialValuesInAnyLocale()
+{
+    const std::string savedLocale = std::setlocale(LC_NUMERIC, nullptr);
+    const char*       szLocale    = nullptr;
+
+    for (const auto* szCandidate : s_DecimalCommaLocales)
+    {
+        if (std::setlocale(LC_NUMERIC, szCandidate))
+        {
+            szLocale = szCandidate;
+            break;
+        }
+    }
+
+    if (!szLocale)
+    {
+        std::cout << "no decimal comma locale is installed: numbers are not read in another locale\n";
+        return;
+    }
+
+    std::array<float, StudioMaterialMaxValues> values{};
+    const bool                                 bPoint = ParseStudioMaterialValues("1.5 2.25", 2, false, values.data()) && values[0] == 1.5f && values[1] == 2.25f;
+    const bool                                 bComma = ParseStudioMaterialValues("1,5", 1, false, values.data()) && values[0] == 1.5f;
+
+    std::setlocale(LC_NUMERIC, savedLocale.c_str());
+
+    Require(bPoint, "decimal point in a decimal comma locale");
+    Require(!bComma, "decimal comma in a decimal comma locale");
+}
+
+//Every parameter reads back what was set, from its own member: each is set to values no other parameter has. The value
+//past the parameter's values is left as it was.
 static void TestStudioShadingParamRoundTrip()
 {
+    //Values start at 1, so that none is the zero an unset member has; Untouched is no value set.
+    static constexpr std::uint32_t FirstValue = 1;
+    static constexpr float         Untouched  = -1;
+
     const auto MakeValues = [](const StudioShadingKey& key) {
         std::array<float, StudioMaterialMaxValues> values{};
 
         for (std::uint32_t i = 0; i < key.valueCount; ++i)
-            values[i] = static_cast<float>(static_cast<std::uint32_t>(key.param) * StudioMaterialMaxValues + i + 1);
+            values[i] = static_cast<float>(static_cast<std::uint32_t>(key.param) * StudioMaterialMaxValues + i + FirstValue);
 
         return values;
     };
@@ -1994,10 +2034,15 @@ static void TestStudioShadingParamRoundTrip()
 
     for (const auto& key : StudioShadingKeys)
     {
-        std::array<float, StudioMaterialMaxValues> values{};
+        //One value more than any parameter has, to catch a write past them.
+        std::array<float, StudioMaterialMaxValues + 1> values{};
+        values.fill(Untouched);
         GetStudioShadingParam(params, key.param, values.data());
 
-        Require(MakeValues(key) == values, key.szKey);
+        const auto expected = MakeValues(key);
+
+        Require(std::equal(expected.begin(), expected.begin() + key.valueCount, values.begin()), key.szKey);
+        Require(std::all_of(values.begin() + key.valueCount, values.end(), [](float value) { return value == Untouched; }), key.szKey);
     }
 }
 
@@ -2030,6 +2075,7 @@ int main()
     TestStudioMaterialFileApply();
     TestStudioMaterialRecords();
     TestStudioMaterialValues();
+    TestStudioMaterialValuesInAnyLocale();
     TestStudioShadingParamRoundTrip();
 
     std::cout << "GoldSrcRenderCore BSP, MDL and material file tests passed\n";

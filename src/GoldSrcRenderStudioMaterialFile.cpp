@@ -8,6 +8,10 @@
 #include <cstring>
 #include <utility>
 
+//strtof_l and _strtof_l, which read numbers in a given locale.
+#include <locale.h>
+#include <stdlib.h>
+
 namespace GoldSrcRender
 {
 //Tokens of an entity text, as GoldSrc's COM_Parse cuts them: the longest token it keeps, the longest key or classname
@@ -183,6 +187,65 @@ void ApplyStudioMaterialFlag(StudioMaterialFlagKind kind, const std::string& val
     }
 }
 
+//The C locale, in which GoldSrc reads numbers, whatever locale the process has set: created once, never freed.
+#ifdef _WIN32
+using NumberLocale = _locale_t;
+
+static NumberLocale GetNumberLocale()
+{
+    static const NumberLocale s_Locale = _create_locale(LC_NUMERIC, "C");
+    return s_Locale;
+}
+
+static float ReadLocaleFloat(const char* szText, char** ppEnd)
+{
+    return _strtof_l(szText, ppEnd, GetNumberLocale());
+}
+#else
+using NumberLocale = locale_t;
+
+static NumberLocale GetNumberLocale()
+{
+    static const NumberLocale s_Locale = newlocale(LC_NUMERIC_MASK, "C", static_cast<locale_t>(nullptr));
+    return s_Locale;
+}
+
+static float ReadLocaleFloat(const char* szText, char** ppEnd)
+{
+    return strtof_l(szText, ppEnd, GetNumberLocale());
+}
+#endif
+
+//The white space a scanf directive skips in the C locale.
+constexpr const char* ScanWhiteSpace = " \t\n\v\f\r";
+
+//Reads up to maxCount numbers, separated by white space, from szText into pValues, as sscanf reads them with a "%f" per
+//number in the C locale: how many it reads, EOF when the text ends before the first.
+static int ScanNumbers(const char* szText, std::uint32_t maxCount, float* pValues)
+{
+    int read = 0;
+
+    for (std::uint32_t i = 0; i < maxCount; ++i)
+    {
+        szText += std::strspn(szText, ScanWhiteSpace);
+
+        if (!*szText)
+            return read ? read : EOF;
+
+        char*       pEnd  = nullptr;
+        const float value = ReadLocaleFloat(szText, &pEnd);
+
+        if (pEnd == szText)
+            return read;
+
+        pValues[i] = value;
+        szText     = pEnd;
+        ++read;
+    }
+
+    return read;
+}
+
 bool ParseStudioMaterialValues(const char* szText, std::uint32_t count, bool bColor, float* pValues)
 {
     std::array<float, StudioMaterialMaxValues> parsed{};
@@ -191,9 +254,7 @@ bool ParseStudioMaterialValues(const char* szText, std::uint32_t count, bool bCo
         return false;
 
     //Exactly count numbers: GoldSrc's sscanf reads up to four, and any other count fails.
-    static_assert(StudioMaterialMaxValues == 4, "the format reads StudioMaterialMaxValues numbers");
-
-    if (std::sscanf(szText, "%f %f %f %f", &parsed[0], &parsed[1], &parsed[2], &parsed[3]) != static_cast<int>(count))
+    if (ScanNumbers(szText, StudioMaterialMaxValues, parsed.data()) != static_cast<int>(count))
         return false;
 
     for (std::uint32_t i = 0; i < count; ++i)
@@ -567,9 +628,7 @@ static bool TryReadEntityValues(const StudioMaterialEntity& entity, const char* 
 //empty value.
 static int ParseReplaceScales(const std::string& value, float (&scales)[StudioAxisScaleValues])
 {
-    static_assert(StudioAxisScaleValues == 2, "the format reads StudioAxisScaleValues numbers");
-
-    return value.empty() ? 0 : std::sscanf(value.c_str(), "%f %f", &scales[0], &scales[1]);
+    return value.empty() ? 0 : ScanNumbers(value.c_str(), StudioAxisScaleValues, scales);
 }
 
 static void ReadTextureRecord(const StudioMaterialEntity& entity, StudioMaterialFile& file)
