@@ -105,6 +105,19 @@ struct BSPTextureAnimation
     std::uint32_t frameCount{};
 };
 
+//The frames of BSPWorld::textureFrames an animated texture group shows in the modes that do not follow the scene time
+//(see BSPTextureAnimationMode). sequence is the whole sequence of the group's slot, random tiling or not, and
+//sequenceFrame the slot's frame in it, from which the Stepped mode counts. frozenFrame and frozenAlternateFrame are
+//what the Frozen mode shows in each state of the entity: the base of the state's animation (see
+//BSPWorldTextureGroup::animation), or the frame a random tiling base (name prefix '-') picks for the group's surfaces.
+struct BSPTextureFixedFrames
+{
+    BSPTextureAnimation sequence;
+    std::uint32_t       sequenceFrame{};
+    std::uint32_t       frozenFrame{};
+    std::uint32_t       frozenAlternateFrame{};
+};
+
 //A run of surfaces of one submodel sharing one texture slot and its animations; each submodel's surfaces are sorted
 //by slot, then by the frames of their animations, which only random tiling slots choose per surface.
 struct BSPWorldTextureGroup
@@ -137,6 +150,9 @@ struct BSPWorldTextureGroup
     //frame is shown in turn.
     BSPTextureAnimation animation;
     BSPTextureAnimation alternateAnimation;
+
+    //The frames the other modes of BSPTextureAnimationMode show; meaningful only when animation has frames.
+    BSPTextureFixedFrames fixedFrames;
 
     //The group's faces have TEX_SPECIAL in their texinfo, so GoldSrc's GL_CreateSurfaceLightmap gives them no
     //lightmap: they take no room in the lightmap pages and their samples are not read. GoldSrc then samples page 0
@@ -353,11 +369,12 @@ float GetBSPScrollOffset(float scrollSpeed, double sceneTime, std::uint32_t scro
 //cell, so every receiver and every replay picks the same frames. width and height are not 0.
 std::uint32_t GetBSPRandomTextureFrame(const std::int32_t (&textureMins)[BSPTextureAxes], std::uint32_t width, std::uint32_t height, std::uint32_t frameCount);
 
-//The binding and detail binding group shows at sceneTime, in the alternate state of its entity when bAlternate (see
-//BSPWorldTextureGroup::animation): its own slot's without frames, otherwise frame floor(sceneTime *
-//BSPTextureAnimationRate) modulo the frame count, computed in double precision; the first frame for times that are
-//negative or not finite. group belongs to world.
-BSPTextureFrame SelectBSPTextureFrame(const BSPWorld& world, const BSPWorldTextureGroup& group, bool bAlternate, double sceneTime);
+//The binding and detail binding group shows in the animation state of its entity at sceneTime: its own slot's when it
+//has no animation frames. Otherwise the Timed mode shows, of the state's animation (see BSPWorldTextureGroup::animation), frame
+//floor(sceneTime * BSPTextureAnimationRate) modulo the frame count, computed in double precision, and the first frame
+//for times that are negative or not finite; the Frozen and Stepped modes show the fixed frames of the group (see
+//BSPTextureFixedFrames). group belongs to world.
+BSPTextureFrame SelectBSPTextureFrame(const BSPWorld& world, const BSPWorldTextureGroup& group, const BSPTextureAnimationState& state, double sceneTime);
 
 //Distance from the transformed model-bounds center to the camera. Inputs are validated finite values and an affine
 //transform. Distances beyond float range saturate so command sort keys remain finite.

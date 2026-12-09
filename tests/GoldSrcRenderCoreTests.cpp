@@ -389,15 +389,44 @@ static void TestBSPAnimatedTextures()
 
     const auto& floorGroup = world.textureGroups[s_FloorGroup];
 
-    Require(SelectBSPTextureFrame(world, floorGroup, false, s_FirstFrameTime).binding == floorBinding, "the first tenth of a second shows frame 0");
-    Require(SelectBSPTextureFrame(world, floorGroup, false, s_SecondFrameTime).binding == floor2Binding, "the second shows frame 1");
-    Require(SelectBSPTextureFrame(world, floorGroup, false, s_WrappedTime).binding == floorBinding, "the frames start over");
-    Require(SelectBSPTextureFrame(world, floorGroup, false, s_LongTime).binding == floor2Binding, "a long scene time keeps an exact frame");
-    Require(SelectBSPTextureFrame(world, floorGroup, true, s_SecondFrameTime).binding == floor2Binding, "without alternate frames the alternate state shows the sequence");
-    Require(SelectBSPTextureFrame(world, world.textureGroups[s_GrateGroup], false, s_SecondFrameTime).binding == grateBinding, "a still group shows its own slot");
+    constexpr BSPTextureAnimationState s_Timed;
+    constexpr BSPTextureAnimationState s_TimedAlternate{BSPTextureAnimationMode::Timed, true};
+
+    Require(SelectBSPTextureFrame(world, floorGroup, s_Timed, s_FirstFrameTime).binding == floorBinding, "the first tenth of a second shows frame 0");
+    Require(SelectBSPTextureFrame(world, floorGroup, s_Timed, s_SecondFrameTime).binding == floor2Binding, "the second shows frame 1");
+    Require(SelectBSPTextureFrame(world, floorGroup, s_Timed, s_WrappedTime).binding == floorBinding, "the frames start over");
+    Require(SelectBSPTextureFrame(world, floorGroup, s_Timed, s_LongTime).binding == floor2Binding, "a long scene time keeps an exact frame");
+    Require(SelectBSPTextureFrame(world, floorGroup, s_TimedAlternate, s_SecondFrameTime).binding == floor2Binding, "without alternate frames the alternate state shows the sequence");
+    Require(SelectBSPTextureFrame(world, world.textureGroups[s_GrateGroup], s_Timed, s_SecondFrameTime).binding == grateBinding, "a still group shows its own slot");
 
     for (const auto invalidTime : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(), -s_SecondFrameTime})
-        Require(SelectBSPTextureFrame(world, floorGroup, false, invalidTime).binding == floorBinding, "a time that is negative or not finite shows frame 0");
+        Require(SelectBSPTextureFrame(world, floorGroup, s_Timed, invalidTime).binding == floorBinding, "a time that is negative or not finite shows frame 0");
+
+    //The modes of Sven Co-op's EF_NOANIMTEXTURES and EF_FRAMEANIMTEXTURES do not follow the scene time.
+    constexpr std::uint32_t            s_OneStep    = 1;
+    constexpr std::uint32_t            s_ThreeSteps = 3;
+    constexpr BSPTextureAnimationState s_Frozen{BSPTextureAnimationMode::Frozen};
+    constexpr BSPTextureAnimationState s_FrozenAlternate{BSPTextureAnimationMode::Frozen, true};
+    constexpr BSPTextureAnimationState s_SteppedNone{BSPTextureAnimationMode::Stepped};
+    constexpr BSPTextureAnimationState s_SteppedAlternate{BSPTextureAnimationMode::Stepped, true};
+    constexpr BSPTextureAnimationState s_SteppedOne{BSPTextureAnimationMode::Stepped, false, s_OneStep};
+    constexpr BSPTextureAnimationState s_SteppedThree{BSPTextureAnimationMode::Stepped, false, s_ThreeSteps};
+    constexpr BSPTextureAnimationState s_SteppedMax{BSPTextureAnimationMode::Stepped, false, std::numeric_limits<std::uint32_t>::max()};
+
+    const auto& floor2Group = world.textureGroups[s_Floor2Group];
+    const auto& grateGroup  = world.textureGroups[s_GrateGroup];
+
+    Require(SelectBSPTextureFrame(world, floorGroup, s_Frozen, s_SecondFrameTime).binding == floorBinding, "a frozen face shows its own texture");
+    Require(SelectBSPTextureFrame(world, floor2Group, s_Frozen, s_FirstFrameTime).binding == floor2Binding, "a frozen face of a later frame shows that frame");
+    Require(SelectBSPTextureFrame(world, floor2Group, s_FrozenAlternate, s_FirstFrameTime).binding == floor2Binding, "without alternate frames the frozen alternate state shows the face's own texture");
+    Require(SelectBSPTextureFrame(world, floorGroup, s_SteppedNone, s_SecondFrameTime).binding == floorBinding, "zero steps show the face's own texture");
+    Require(SelectBSPTextureFrame(world, floorGroup, s_SteppedOne, s_FirstFrameTime).binding == floor2Binding, "a step shows the next frame");
+    Require(SelectBSPTextureFrame(world, floor2Group, s_SteppedOne, s_SecondFrameTime).binding == floorBinding, "steps wrap around the sequence");
+    Require(SelectBSPTextureFrame(world, floorGroup, s_SteppedThree, s_FirstFrameTime).binding == floor2Binding, "steps count around the sequence");
+    Require(SelectBSPTextureFrame(world, floorGroup, s_SteppedMax, s_FirstFrameTime).binding == floor2Binding, "the largest step count stays in the sequence");
+
+    for (const auto& state : {s_Frozen, s_SteppedOne})
+        Require(SelectBSPTextureFrame(world, grateGroup, state, s_SecondFrameTime).binding == grateBinding, "a still group shows its own slot in every mode");
 
     BSPWorld alternateWorld;
     buildWorld({{"floor", "+0lab"}, {"floor2", "+1lab"}, {"{grate", "+Alab"}}, alternateWorld);
@@ -408,8 +437,12 @@ static void TestBSPAnimatedTextures()
     Require(alternateWorld.textureFrames.size() == s_WithAlternate && alternateWorld.textureFrames[s_AlternateFirst].binding == grateBinding, "the alternate sequence follows the sequence");
     Require(sameAnimation(alternateFloor.animation, 0, s_SequenceFrames) && sameAnimation(alternateFloor.alternateAnimation, s_AlternateFirst, 1), "a frame shows the alternate sequence in the alternate state");
     Require(sameAnimation(alternateGrate.animation, s_AlternateFirst, 1) && sameAnimation(alternateGrate.alternateAnimation, 0, s_SequenceFrames), "an alternate frame shows the sequence in the alternate state");
-    Require(SelectBSPTextureFrame(alternateWorld, alternateFloor, true, s_SecondFrameTime).binding == grateBinding, "the alternate state shows the alternate frames");
-    Require(SelectBSPTextureFrame(alternateWorld, alternateGrate, true, s_SecondFrameTime).binding == floor2Binding, "the alternate state of an alternate frame shows the sequence");
+    Require(SelectBSPTextureFrame(alternateWorld, alternateFloor, s_TimedAlternate, s_SecondFrameTime).binding == grateBinding, "the alternate state shows the alternate frames");
+    Require(SelectBSPTextureFrame(alternateWorld, alternateGrate, s_TimedAlternate, s_SecondFrameTime).binding == floor2Binding, "the alternate state of an alternate frame shows the sequence");
+    Require(SelectBSPTextureFrame(alternateWorld, alternateFloor, s_FrozenAlternate, s_SecondFrameTime).binding == grateBinding, "the frozen alternate state shows the first alternate frame");
+    Require(SelectBSPTextureFrame(alternateWorld, alternateGrate, s_FrozenAlternate, s_SecondFrameTime).binding == floorBinding, "the frozen alternate state of an alternate frame shows the first frame");
+    Require(SelectBSPTextureFrame(alternateWorld, alternateGrate, s_Frozen, s_FirstFrameTime).binding == grateBinding, "a frozen alternate frame shows its own texture");
+    Require(SelectBSPTextureFrame(alternateWorld, alternateFloor, s_SteppedAlternate, s_SecondFrameTime).binding == floorBinding, "steps ignore the alternate state");
 
     BSPWorld lowerWorld;
     buildWorld({{"floor", "+0lab"}, {"{grate", "+alab"}}, lowerWorld);
@@ -451,7 +484,15 @@ static void TestBSPAnimatedTextures()
 
         const auto frame = GetBSPRandomTextureFrame(pFace->textureMins, randomWidths[i], randomHeights[i], s_SequenceFrames);
         Require(sameAnimation(group.animation, frame, 1) && sameAnimation(group.alternateAnimation, frame, 1), "a random tiling surface shows the frame its cell picks");
+
+        const auto picked = randomWorld.textureFrames[frame].binding;
+        Require(SelectBSPTextureFrame(randomWorld, group, s_Frozen, s_SecondFrameTime).binding == picked, "a frozen random tiling surface keeps the frame its cell picks");
+        Require(SelectBSPTextureFrame(randomWorld, group, s_FrozenAlternate, s_SecondFrameTime).binding == picked, "a frozen random tiling surface keeps that frame in the alternate state too");
     }
+
+    const auto& randomFloor2 = randomWorld.textureGroups[s_Floor2Group];
+    Require(SelectBSPTextureFrame(randomWorld, randomFloor2, s_SteppedNone, s_FirstFrameTime).binding == floor2Binding, "a random tiling surface steps from its own texture");
+    Require(SelectBSPTextureFrame(randomWorld, randomFloor2, s_SteppedOne, s_FirstFrameTime).binding == floorBinding, "a random tiling surface steps through its whole sequence");
 
     constexpr std::uint32_t s_CellRepeat   = 20;
     constexpr std::uint32_t s_FrameCount   = 7;
