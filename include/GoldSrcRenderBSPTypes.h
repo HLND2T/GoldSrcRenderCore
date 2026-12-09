@@ -49,7 +49,32 @@ struct BSPAssetView
     std::uint32_t               detailTextureCount{};
 };
 
-static_assert(IsABIStable<DetailTextureBinding> && IsABIStable<BSPAssetView>);
+//How the animated textures of a brush entity pick their frames (see SelectBSPTextureFrame), by the effects Sven Co-op's
+//R_TextureAnimation reads from the entity:
+//- Timed shows every frame in turn at the scene time, as GoldSrc does;
+//- Frozen shows the base frame of the state's sequence, as EF_NOANIMTEXTURES does: the face's own texture, or the
+//  first alternate frame in the alternate state; faces whose base tiles at random keep the frame they pick;
+//- Stepped shows the frame some steps after the face's own texture in its sequence, wrapping around and without the
+//  alternate state, as EF_FRAMEANIMTEXTURES does with the entity's frame; random tiling faces step from their own
+//  texture too.
+enum class BSPTextureAnimationMode : std::uint32_t
+{
+    Timed,
+    Frozen,
+    Stepped
+};
+
+//The frames the animated textures of a brush entity show: bAlternate selects the alternate frames of the Timed and
+//Frozen modes, as GoldSrc's R_TextureAnimation does for entities whose frame is not 0, such as a pressed
+//func_button; steps counts the frames the Stepped mode moves.
+struct BSPTextureAnimationState
+{
+    BSPTextureAnimationMode mode{BSPTextureAnimationMode::Timed};
+    bool                    bAlternate{};
+    std::uint32_t           steps{};
+};
+
+static_assert(IsABIStable<DetailTextureBinding> && IsABIStable<BSPAssetView> && IsABIStable<BSPTextureAnimationState>);
 } // namespace GoldSrcRender
 
 #endif

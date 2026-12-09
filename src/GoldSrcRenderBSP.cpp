@@ -480,6 +480,7 @@ struct BSPSlotAnimation
 {
     BSPTextureAnimation own;
     BSPTextureAnimation other;
+    std::uint32_t       frame{};
 };
 
 //Bound miptexes named with an animated prefix and a frame character take part in sequences: Mod_LoadTextures sequences
@@ -592,7 +593,7 @@ static void SequenceBSPTextureAnimations(const std::vector<BSPMiptex>& miptexes,
         for (std::uint32_t sequence = 0; sequence < BSPAnimationSequences; ++sequence)
         {
             for (std::uint32_t frame = 0; frame < counts[sequence]; ++frame)
-                slots[frames[sequence][frame]] = {animations[sequence], animations[BSPAnimationSequences - 1 - sequence]};
+                slots[frames[sequence][frame]] = {animations[sequence], animations[BSPAnimationSequences - 1 - sequence], frame};
         }
     }
 }
@@ -605,6 +606,16 @@ static BSPTextureAnimation ResolveBSPAnimation(const BSPMiptex& base, const BSPT
         return sequence;
 
     return {sequence.firstFrame + GetBSPRandomTextureFrame(textureMins, base.width, base.height, sequence.frameCount), 1};
+}
+
+//The frame the Frozen mode shows from base, frame baseFrame of sequence, whose surface shows resolved (see
+//ResolveBSPAnimation): the one a random tiling base picks, otherwise the base itself.
+static std::uint32_t FreezeBSPAnimation(const BSPMiptex& base, const BSPTextureAnimation& sequence, std::uint32_t baseFrame, const BSPTextureAnimation& resolved)
+{
+    if (base.szName[0] == BSPRandomTilingPrefix)
+        return resolved.firstFrame;
+
+    return sequence.firstFrame + baseFrame;
 }
 
 static bool SameBSPAnimation(const BSPTextureAnimation& a, const BSPTextureAnimation& b)
@@ -1270,16 +1281,17 @@ static void WriteFaceLightmap(const BSPFileView& file, const BSPFace& face, cons
 //0, 0, where GoldSrc leaves the lightmap of a surface it allocates none.
 struct BSPPendingSurface
 {
-    std::uint32_t       submodel{};
-    std::uint32_t       face{};
-    BSPFace             data;
-    BSPFaceExtents      extents;
-    BSPWorldSurface     surface;
-    std::uint32_t       lightmapX{};
-    std::uint32_t       lightmapY{};
-    bool                bUnlit{};
-    BSPTextureAnimation animation;
-    BSPTextureAnimation alternateAnimation;
+    std::uint32_t         submodel{};
+    std::uint32_t         face{};
+    BSPFace               data;
+    BSPFaceExtents        extents;
+    BSPWorldSurface       surface;
+    std::uint32_t         lightmapX{};
+    std::uint32_t         lightmapY{};
+    bool                  bUnlit{};
+    BSPTextureAnimation   animation;
+    BSPTextureAnimation   alternateAnimation;
+    BSPTextureFixedFrames fixedFrames;
 };
 
 //The normal and texture axes every vertex of a face has. The side selects the normal; texture axes retain the
@@ -1687,12 +1699,24 @@ ErrorCode BuildBSPWorld(const BSPAssetView& asset, BSPWorld& world)
             if (texture.slot != BSPMissingTextureSlot && slotAnimations[texture.slot].own.frameCount)
             {
                 const auto& sequences = slotAnimations[texture.slot];
+                const auto& base      = miptexes[texture.slot];
+                auto&       fixed     = pending.fixedFrames;
 
-                pending.animation          = ResolveBSPAnimation(miptexes[texture.slot], sequences.own, pending.extents.textureMins);
+                pending.animation   = ResolveBSPAnimation(base, sequences.own, pending.extents.textureMins);
+                fixed.sequence      = sequences.own;
+                fixed.sequenceFrame = sequences.frame;
+                fixed.frozenFrame   = FreezeBSPAnimation(base, sequences.own, sequences.frame, pending.animation);
+
                 pending.alternateAnimation = pending.animation;
+                fixed.frozenAlternateFrame = fixed.frozenFrame;
 
                 if (sequences.other.frameCount)
-                    pending.alternateAnimation = ResolveBSPAnimation(miptexes[frameSlots[sequences.other.firstFrame]], sequences.other, pending.extents.textureMins);
+                {
+                    const auto& otherBase = miptexes[frameSlots[sequences.other.firstFrame]];
+
+                    pending.alternateAnimation = ResolveBSPAnimation(otherBase, sequences.other, pending.extents.textureMins);
+                    fixed.frozenAlternateFrame = FreezeBSPAnimation(otherBase, sequences.other, 0, pending.alternateAnimation);
+                }
             }
 
             pendingSurfaces.push_back(pending);
@@ -1791,7 +1815,7 @@ ErrorCode BuildBSPWorld(const BSPAssetView& asset, BSPWorld& world)
             if (!submodel.textureGroupCount)
                 submodel.firstTextureGroup = static_cast<std::uint32_t>(world.textureGroups.size());
 
-            world.textureGroups.push_back({pending.surface.slot, texture.binding, surface, 0, texture.detailBinding, texture.scrollWidth, pending.animation, pending.alternateAnimation, pending.bUnlit});
+            world.textureGroups.push_back({pending.surface.slot, texture.binding, surface, 0, texture.detailBinding, texture.scrollWidth, pending.animation, pending.alternateAnimation, pending.fixedFrames, pending.bUnlit});
             ++submodel.textureGroupCount;
         }
 
@@ -1869,12 +1893,23 @@ std::uint32_t GetBSPRandomTextureFrame(const std::int32_t (&textureMins)[BSPText
     return (value & BSPRandomTileMax) % frameCount;
 }
 
-BSPTextureFrame SelectBSPTextureFrame(const BSPWorld& world, const BSPWorldTextureGroup& group, bool bAlternate, double sceneTime)
+BSPTextureFrame SelectBSPTextureFrame(const BSPWorld& world, const BSPWorldTextureGroup& group, const BSPTextureAnimationState& state, double sceneTime)
 {
-    const auto& animation = bAlternate ? group.alternateAnimation : group.animation;
+    const auto& animation = state.bAlternate ? group.alternateAnimation : group.animation;
+    const auto& fixed     = group.fixedFrames;
 
     if (!animation.frameCount)
         return {group.binding, group.detailBinding};
+
+    if (state.mode == BSPTextureAnimationMode::Frozen)
+        return world.textureFrames[state.bAlternate ? fixed.frozenAlternateFrame : fixed.frozenFrame];
+
+    if (state.mode == BSPTextureAnimationMode::Stepped)
+    {
+        const auto count = fixed.sequence.frameCount;
+
+        return world.textureFrames[fixed.sequence.firstFrame + (fixed.sequenceFrame + state.steps % count) % count];
+    }
 
     const auto    step = std::floor(sceneTime * BSPTextureAnimationRate);
     std::uint32_t frame{};
