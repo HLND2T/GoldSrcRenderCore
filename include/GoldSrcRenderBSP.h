@@ -347,6 +347,11 @@ ErrorCode BuildBSPWorld(const BSPAssetView& asset, BSPWorld& world);
 //GoldSrc and +-131072, the largest coordinate of its maps, in SvEngine (the layout).
 ErrorCode SubdivideBSPWaterPolygon(const std::vector<Vector3>& polygon, BSPLayout layout, std::vector<std::vector<Vector3>>& pieces);
 
+//Fills drawnFaces with one flag per face of the file's face lump: set for the faces BuildBSPWorld builds into drawn
+//surfaces (see BSPWorldFace::surface), clear for sky, turbulent, degenerate and other skipped faces. The asset is fully
+//validated first; an invalid one leaves drawnFaces empty.
+ErrorCode FindBSPDrawnFaces(const BSPAssetView& asset, std::vector<std::uint8_t>& drawnFaces);
+
 //Entry of BSPWorld::faces for face of the file's face lump in submodel, or null when the submodel does not exist or
 //does not list the face.
 const BSPWorldFace* FindBSPSubmodelFace(const BSPWorld& world, std::uint32_t submodel, std::uint32_t face);
