@@ -1833,6 +1833,41 @@ ErrorCode BuildBSPWorld(const BSPAssetView& asset, BSPWorld& world)
     return ErrorCode::None;
 }
 
+ErrorCode FindBSPDrawnFaces(const BSPAssetView& asset, std::vector<std::uint8_t>& drawnFaces)
+{
+    drawnFaces.clear();
+
+    auto code = ValidateBSPAsset(asset);
+    if (!Succeeded(code))
+        return code;
+
+    BSPFileView file;
+
+    code = ReadBSPHeader(asset.pFile, asset.fileBytes, asset.layout, file);
+    if (!Succeeded(code))
+        return code;
+
+    std::vector<BSPMiptex> miptexes;
+
+    code = ReadBSPMiptexes(file, asset.pTextures, asset.textureCount, asset.pDetailTextures, asset.detailTextureCount, miptexes);
+    if (!Succeeded(code))
+        return code;
+
+    const auto faceCount = file.Count(BSPFaceLump, BSPFaceBytes);
+
+    drawnFaces.assign(faceCount, 0);
+
+    for (std::uint32_t face = 0; face < faceCount; ++face)
+    {
+        const auto data    = ReadFace(file, face);
+        const auto texture = ResolveFaceTexture(miptexes, ReadTexInfo(file, data.texInfo), data);
+
+        drawnFaces[face] = texture.category == BSPFaceCategory::Drawn;
+    }
+
+    return ErrorCode::None;
+}
+
 const BSPWorldFace* FindBSPSubmodelFace(const BSPWorld& world, std::uint32_t submodel, std::uint32_t face)
 {
     if (submodel >= world.submodels.size())

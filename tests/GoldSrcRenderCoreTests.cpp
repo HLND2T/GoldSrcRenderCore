@@ -98,6 +98,46 @@ static std::uint32_t FindTestBinding(const std::vector<TextureBinding>& bindings
 //Builds the test world: only opaque faces are drawn, grouped by texture, with their luxels in every lightstyle layer;
 //the TEX_SPECIAL trigger is drawn too, without lightmap and tiled, as GoldSrc's Mod_LoadFaces and
 //GL_CreateSurfaceLightmap treat it; visibility follows the leaves' rows.
+//The drawn faces are those BuildBSPWorld builds into surfaces, with and without bindings and in every submodel.
+static void TestBSPDrawnFaces()
+{
+    using namespace GoldSrcRenderTest;
+
+    const auto                        file     = MakeTestBSPWithSubmodel();
+    const auto                        bindings = MakeTestBSPBindings(1);
+    const std::vector<TextureBinding> unbound;
+
+    for (const auto* pBindings : {&bindings, &unbound})
+    {
+        const auto asset = TestBSPAsset(file, *pBindings);
+
+        BSPWorld                  world;
+        std::vector<std::uint8_t> drawnFaces;
+        Require(BuildBSPWorld(asset, world) == ErrorCode::None && FindBSPDrawnFaces(asset, drawnFaces) == ErrorCode::None, "find the drawn faces of the built world");
+
+        std::uint32_t drawnCount{};
+        for (std::uint32_t submodel = 0; submodel < world.submodels.size(); ++submodel)
+        {
+            const auto& model = world.submodels[submodel];
+
+            for (auto face = model.firstFace; face < model.firstFace + model.faceCount; ++face)
+            {
+                const bool bSurface = FindBSPSubmodelFace(world, submodel, face)->surface != BSPNoSurface;
+                Require(face < drawnFaces.size() && bSurface == (drawnFaces[face] != 0), "a face is drawn exactly when it is built into a surface");
+                drawnCount += bSurface;
+            }
+        }
+
+        Require(drawnCount == world.surfaces.size(), "every surface is a drawn face");
+    }
+
+    auto truncated = file;
+    truncated.resize(truncated.size() / 2);
+
+    std::vector<std::uint8_t> drawnFaces{1};
+    Require(FindBSPDrawnFaces(TestBSPAsset(truncated, bindings), drawnFaces) == ErrorCode::InvalidData && drawnFaces.empty(), "an invalid file has no drawn face");
+}
+
 static void TestBSPWorldBuild()
 {
     using namespace GoldSrcRenderTest;
@@ -2104,6 +2144,7 @@ static void TestStudioShadingParamRoundTrip()
 
 int main()
 {
+    TestBSPDrawnFaces();
     TestBSPWorldBuild();
     TestBSPScrollTextures();
     TestBSPAnimatedTextures();
