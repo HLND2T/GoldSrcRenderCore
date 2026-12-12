@@ -523,6 +523,28 @@ ErrorCode ValidateMDLAssetFiles(const MDLAssetView& asset)
     return ErrorCode::None;
 }
 
+static ErrorCode ValidateStudioSelection(std::uint32_t submodelCount, std::uint32_t expectedBones, std::uint32_t textureCount, std::uint32_t subModel, std::uint32_t boneCount, const TextureBinding* pTextureOverrides, std::uint32_t textureOverrideCount)
+{
+    if (subModel >= submodelCount || boneCount != expectedBones || !ValidArray(pTextureOverrides, textureOverrideCount))
+        return ErrorCode::InvalidData;
+
+    for (std::uint32_t i = 0; i < textureOverrideCount; ++i)
+    {
+        if (pTextureOverrides[i].slot >= textureCount)
+            return ErrorCode::InvalidData;
+    }
+
+    return ErrorCode::None;
+}
+
+ErrorCode ValidateStudioSubmodelReference(const MDLRecordingMetadata& metadata, std::uint32_t bodyPart, std::uint32_t subModel, std::uint32_t boneCount, const TextureBinding* pTextureOverrides, std::uint32_t textureOverrideCount)
+{
+    if (bodyPart >= metadata.bodySubmodels.size())
+        return ErrorCode::InvalidData;
+
+    return ValidateStudioSelection(metadata.bodySubmodels[bodyPart], metadata.boneCount, metadata.textureCount, subModel, boneCount, pTextureOverrides, textureOverrideCount);
+}
+
 ErrorCode ValidateMDLSubmodelReference(const MDLAssetView& asset, std::uint32_t bodyPart, std::uint32_t subModel, std::uint32_t boneCount, const TextureBinding* pTextureOverrides, std::uint32_t textureOverrideCount)
 {
     //The asset was checked when it was created, but a recorded frame may come from elsewhere: every read is bounded.
@@ -537,13 +559,11 @@ ErrorCode ValidateMDLSubmodelReference(const MDLAssetView& asset, std::uint32_t 
     if (!ValidTable(structureBytes, bodyParts, bodyPartCount, MDLBodyPartBytes, MDLMaxBodyParts) || bodyPart >= static_cast<std::uint32_t>(bodyPartCount))
         return ErrorCode::InvalidData;
 
-    if (fileBoneCount < 0 || boneCount != static_cast<std::uint32_t>(fileBoneCount))
+    if (fileBoneCount < 0)
         return ErrorCode::InvalidData;
 
-    const auto record = static_cast<std::size_t>(bodyParts) + std::size_t(bodyPart) * MDLBodyPartBytes;
-
-    if (subModel >= static_cast<std::uint32_t>(std::max(ReadInt32(asset.pFile, record + MDLBodyPartModelCountOffset), 0)))
-        return ErrorCode::InvalidData;
+    const auto record        = static_cast<std::size_t>(bodyParts) + std::size_t(bodyPart) * MDLBodyPartBytes;
+    const auto submodelCount = static_cast<std::uint32_t>(std::max(ReadInt32(asset.pFile, record + MDLBodyPartModelCountOffset), 0));
 
     const auto pHeader     = GetMDLTextureHeader(asset);
     const auto headerBytes = asset.textureFileBytes ? asset.textureFileBytes : asset.fileBytes;
@@ -553,13 +573,18 @@ ErrorCode ValidateMDLSubmodelReference(const MDLAssetView& asset, std::uint32_t 
 
     const auto textureCount = static_cast<std::uint32_t>(std::max(ReadInt32(pHeader, MDLTextureCountOffset), 0));
 
-    for (std::uint32_t i = 0; i < textureOverrideCount; ++i)
-    {
-        if (pTextureOverrides[i].slot >= textureCount)
-            return ErrorCode::InvalidData;
-    }
+    return ValidateStudioSelection(submodelCount, static_cast<std::uint32_t>(fileBoneCount), textureCount, subModel, boneCount, pTextureOverrides, textureOverrideCount);
+}
 
-    return ErrorCode::None;
+MDLRecordingMetadata GetStudioRecordingMetadata(const MDLModel& model)
+{
+    MDLRecordingMetadata metadata;
+    metadata.boneCount    = model.boneCount;
+    metadata.textureCount = static_cast<std::uint32_t>(model.textures.size());
+    metadata.bodySubmodels.reserve(model.bodyParts.size());
+    for (const auto& part : model.bodyParts)
+        metadata.bodySubmodels.push_back(part.submodelCount);
+    return metadata;
 }
 
 MDLRecordingMetadata ReadMDLRecordingMetadata(const MDLAssetView& asset)
@@ -756,6 +781,21 @@ ErrorCode BuildMDLModel(const MDLAssetView& asset, MDLModel& model)
 
     BuildMDLTextureHeader(GetMDLTextureHeader(asset), model);
 
+    return ErrorCode::None;
+}
+
+ErrorCode BuildStudioRenderAsset(const MDLAssetView& asset, StudioRenderAsset& render)
+{
+    render          = {};
+    const auto code = BuildMDLModel(asset, render.model);
+    if (!Succeeded(code))
+        return code;
+
+    if (asset.textureCount)
+        render.textureBindings.assign(asset.pTextures, asset.pTextures + asset.textureCount);
+    if (asset.materialCount)
+        render.materials.assign(asset.pMaterials, asset.pMaterials + asset.materialCount);
+    render.shading = asset.shading;
     return ErrorCode::None;
 }
 

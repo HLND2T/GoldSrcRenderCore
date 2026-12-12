@@ -76,6 +76,7 @@ constexpr std::uint32_t TestMDLSubmodelVertCountOffset  = 80;
 constexpr std::uint32_t TestMDLSubmodelNormCountOffset  = 92;
 constexpr std::uint32_t TestMDLMeshBytes                = 20;
 constexpr std::uint32_t TestMDLMeshCommandsOffset       = 4;
+constexpr std::uint32_t TestMDLMeshSkinRefOffset        = 8;
 constexpr std::uint32_t TestMDLTextureBytes             = 80;
 constexpr std::uint32_t TestMDLTextureWidthOffset       = 68;
 constexpr std::uint32_t TestMDLTexturePixelsOffset      = 76;
