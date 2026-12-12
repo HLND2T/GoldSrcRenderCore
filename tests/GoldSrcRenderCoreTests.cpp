@@ -717,19 +717,6 @@ static void TestBSPEmptyDrawingHull()
     BSPWorld world;
     Require(ErrorCode::None == BuildBSPWorld(TestBSPAsset(AssembleTestBSP(lumps), bindings), world), "Build faceless inline model without a drawing tree");
     Require(world.submodels.size() == 2 && world.submodels[1].faceCount == 0, "Keep the empty inline model's index");
-    auto       markedLumps = lumps;
-    CBSPWriter marker;
-    marker.Vector(std::numeric_limits<float>::quiet_NaN(), 0, 0);
-    marker.Vector(0, 0, 0);
-    constexpr float markerZ = 9999.0f;
-    marker.Vector(0, 0, markerZ);
-    marker.Bytes().resize(BSPModelBytes);
-    auto& models = markedLumps[BSPModelLump];
-    models.insert(models.end(), marker.Bytes().begin(), marker.Bytes().end());
-    Require(ErrorCode::None == BuildBSPWorld(TestBSPAsset(AssembleTestBSP(markedLumps), bindings), world), "Build world with trailing marker");
-    Require(world.submodels.size() == 3 && world.submodels.back().center.x == 0, "Keep marker slot with neutral bounds");
-    AddTestBSPSubmodel(markedLumps);
-    Require(ErrorCode::InvalidData == ValidateBSPAsset(TestBSPAsset(AssembleTestBSP(markedLumps), bindings)), "Only the last record may be a marker");
     AddTestBSPSubmodel(lumps, TestBSPEmptyContents, TestBSPSubmodelFaceCount);
     Require(ErrorCode::InvalidData == ValidateBSPAsset(TestBSPAsset(AssembleTestBSP(lumps), bindings)), "Reject faces without a drawing tree");
 }
@@ -737,6 +724,46 @@ static void TestBSPEmptyDrawingHull()
 static bool SameVector(const Vector3& a, const Vector3& b)
 {
     return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+static void TestBSPModelMarkers()
+{
+    const auto bindings     = MakeTestBSPBindings(1);
+    auto       lumps        = MakeTestBSPLumps();
+    auto&      models       = lumps[BSPModelLump];
+    const auto AppendMarker = [&](float firstWord) {
+        constexpr float markerZ = 9999.0f;
+        CBSPWriter      marker;
+        marker.Vector(firstWord, 0, 0);
+        marker.Vector(0, 0, 0);
+        marker.Vector(0, 0, markerZ);
+        marker.Bytes().resize(BSPModelBytes);
+        models.insert(models.end(), marker.Bytes().begin(), marker.Bytes().end());
+    };
+
+    AppendMarker(TestBSPQuadSize);
+    AddTestBSPSubmodel(lumps);
+    Require(ErrorCode::None == ValidateBSPAsset(TestBSPAsset(AssembleTestBSP(lumps), bindings)), "Accept a marker before a drawable submodel");
+    AppendMarker(std::numeric_limits<float>::quiet_NaN());
+
+    BSPWorld world;
+    Require(ErrorCode::None == BuildBSPWorld(TestBSPAsset(AssembleTestBSP(lumps), bindings), world), "Build world with multiple model markers");
+    constexpr std::size_t firstMarker = 1;
+    constexpr std::size_t drawable    = firstMarker + 1;
+    constexpr std::size_t lastMarker  = drawable + 1;
+    Require(lastMarker + 1 == world.submodels.size(), "Keep both marker slots");
+    for (const auto index : {firstMarker, lastMarker})
+    {
+        const auto& model = world.submodels[index];
+        Require(SameVector(model.center, {}) && model.faceCount == 0 && model.surfaceCount == 0, "Markers have neutral bounds and no geometry");
+    }
+    Require(TestBSPSubmodelFaceCount == world.submodels[drawable].faceCount, "Keep the intervening submodel at its original index");
+
+    auto invalidWorld = lumps;
+    std::copy_n(models.begin() + firstMarker * BSPModelBytes, BSPModelBytes, invalidWorld[BSPModelLump].begin());
+    Require(ErrorCode::InvalidData == ValidateBSPAsset(TestBSPAsset(AssembleTestBSP(invalidWorld), bindings)), "The world model cannot be a marker");
+    PatchUInt32(models, firstMarker * BSPModelBytes + BSPModelFaceCountOffset, TestBSPSubmodelFaceCount);
+    Require(ErrorCode::InvalidData == ValidateBSPAsset(TestBSPAsset(AssembleTestBSP(lumps), bindings)), "A model with faces still requires ordered bounds");
 }
 
 //The lightmap extent of a face without TEX_SPECIAL may reach 1024 texels, as SvEngine allows (GoldSrc allows 512), and
@@ -2251,6 +2278,7 @@ int main()
     TestBSPSvEngineWaterPastGoldSrcBounds();
     TestBSPSvEngineFloatExtentsRounding();
     TestBSPEmptyDrawingHull();
+    TestBSPModelMarkers();
     TestBSPFaces();
     TestBSPFaceFrames();
     TestBSPWaterSubdivision();

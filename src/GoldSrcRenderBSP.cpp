@@ -158,11 +158,11 @@ struct BSPFileView
     const std::uint8_t* DrawingModel(std::uint32_t index) const
     {
         const auto* pModel = Record(BSPModelLump, index, BSPModelBytes);
-        //Some maps append a marker with data in mins.x and a tag in origin.z. It contributes no geometry.
+        //Markers can occur between inline models or at the end. Keep their slots but ignore the data in mins.x.
         constexpr float               markerZ   = 9999.0f;
         constexpr auto                tagOffset = BSPModelHeadNodeOffset - sizeof(float);
         static constexpr std::uint8_t empty[BSPModelBytes]{};
-        if (index != 0 && index + 1 == Count(BSPModelLump, BSPModelBytes) && ReadFloat(pModel, tagOffset) == markerZ &&
+        if (index != 0 && ReadFloat(pModel, tagOffset) == markerZ &&
             std::memcmp(pModel + sizeof(float), empty, tagOffset - sizeof(float)) == 0 &&
             std::memcmp(pModel + BSPModelHeadNodeOffset, empty, BSPModelBytes - BSPModelHeadNodeOffset) == 0)
             return empty;
