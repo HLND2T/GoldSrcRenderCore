@@ -111,7 +111,8 @@ struct MDLTexture
     std::uint32_t height{};
 };
 
-//Every submodel of a validated MDL asset, triangulated as GoldSrc draws its triangle commands, and the texture header.
+//Shared studio geometry and texture slots. Producers preserve GoldSrc triangle winding and mesh order. Vertices
+//may be shared if all attributes agree, including the independent position and normal bone indices and texel UV.
 struct MDLModel
 {
     //The model flags of the main file and the asset's extra ones; the flags of each bone, the asset's or the file's.
@@ -131,6 +132,16 @@ struct MDLModel
     std::uint32_t             skinRefCount{};
     std::uint32_t             skinFamilyCount{};
     std::vector<std::int16_t> skinRefs;
+};
+
+//Static CPU data owned within one module. Both bindings and materials address model.textures by slot, independent
+//of the skin family. The caller owns the resources named by AssetId. No source bytes, pose or instance overrides.
+struct StudioRenderAsset
+{
+    MDLModel                    model;
+    std::vector<TextureBinding> textureBindings;
+    std::vector<StudioMaterial> materials;
+    StudioShadingOverrides      shading;
 };
 
 //Textures of a texture whose name starts with "Packed_": up to four images side by side, named by "_D<n>", "_N<n>",
@@ -227,17 +238,25 @@ ErrorCode ValidateMDLAssetFiles(const MDLAssetView& asset);
 //from elsewhere is checked safely.
 ErrorCode ValidateMDLSubmodelReference(const MDLAssetView& asset, std::uint32_t bodyPart, std::uint32_t subModel, std::uint32_t boneCount, const TextureBinding* pTextureOverrides, std::uint32_t textureOverrideCount);
 
-//The Client keeps only this structure after publishing the validated file to the Server.
+//Selection limits shared by all studio sources. The Client keeps only this structure after publishing a file.
 struct MDLRecordingMetadata
 {
     std::uint32_t              boneCount{};
     std::uint32_t              textureCount{};
     std::vector<std::uint32_t> bodySubmodels;
 };
+//Requires validated files or a fully built model, respectively. Counts refer to texture slots, not bindings.
 MDLRecordingMetadata ReadMDLRecordingMetadata(const MDLAssetView& asset);
+MDLRecordingMetadata GetStudioRecordingMetadata(const MDLModel& model);
+
+//Same selection checks as ValidateMDLSubmodelReference without requiring the original files.
+ErrorCode ValidateStudioSubmodelReference(const MDLRecordingMetadata& metadata, std::uint32_t bodyPart, std::uint32_t subModel, std::uint32_t boneCount, const TextureBinding* pTextureOverrides, std::uint32_t textureOverrideCount);
 
 //Builds every submodel of an MDL asset; the asset is fully validated first.
 ErrorCode BuildMDLModel(const MDLAssetView& asset, MDLModel& model);
+
+//Builds the model and copies its static bindings, materials and shading. Same acceptance as BuildMDLModel.
+ErrorCode BuildStudioRenderAsset(const MDLAssetView& asset, StudioRenderAsset& render);
 
 //Index in MDLModel::textures of the texture a mesh with skinref draws in skin family skin, as GoldSrc's
 //StudioDrawPoints picks it: the first family when the model has no family skin. -1 when the model has no skin table or

@@ -1066,18 +1066,9 @@ static void TestBSPFaceFrames()
     }
 }
 
-//BuildMDLModel triangulates every submodel as GoldSrc draws its triangle commands and reads the texture header.
-static void TestMDLBuild()
+//Both builders must match the fixture's triangle commands and texture header.
+static void RequireTestMDLModel(const MDLModel& model)
 {
-    using namespace GoldSrcRenderTest;
-
-    const auto complete = MakeTestMDL();
-
-    auto asset            = TestMDLAsset(complete.bytes);
-    asset.extraModelFlags = MDLModelOutline;
-
-    MDLModel model;
-    Require(BuildMDLModel(asset, model) == ErrorCode::None, "build test model");
     Require(model.flags == MDLModelOutline && model.boneCount == TestMDLBoneCount, "model flags and bones");
 
     Require(model.bodyParts.size() == TestMDLBodyPartCount, "bodyparts");
@@ -1113,6 +1104,17 @@ static void TestMDLBuild()
     Require(model.textures[1].flags == MDLTextureChrome && model.textures[1].width == TestMDLTextureSize, "texture flags and size");
     Require(model.skinRefCount == TestMDLSkinRefCount && model.skinFamilyCount == TestMDLSkinFamilyCount, "skin table");
     Require(std::equal(TestMDLSkinRefs.begin(), TestMDLSkinRefs.end(), model.skinRefs.begin(), model.skinRefs.end()), "skin references");
+}
+
+static void TestMDLBuild()
+{
+    const auto complete   = MakeTestMDL();
+    auto       asset      = TestMDLAsset(complete.bytes);
+    asset.extraModelFlags = MDLModelOutline;
+
+    MDLModel model;
+    Require(BuildMDLModel(asset, model) == ErrorCode::None, "build test model");
+    RequireTestMDLModel(model);
 
     //Bones keep the flags of the file unless the asset gives every bone's.
     auto lowerBody = complete;
@@ -1152,6 +1154,73 @@ static void TestMDLBuild()
     auto invalid = complete.bytes;
     invalid.pop_back();
     Require(BuildMDLModel(TestMDLAsset(invalid), splitModel) == ErrorCode::InvalidData && splitModel.meshes.empty(), "an invalid model builds nothing");
+}
+
+//The model and its static bindings outlive the input view. File and model selection limits agree.
+static void TestStudioRenderAsset()
+{
+    constexpr AssetId Diffuse     = 11;
+    constexpr AssetId Normal      = 12;
+    constexpr float   OutlineSize = 2.5f;
+    constexpr auto    OutlineMask = 1u << static_cast<std::uint32_t>(StudioShadingParam::OutlineSize);
+
+    auto              file     = MakeTestMDL(TestMDLParts::Model);
+    const auto        textures = MakeTestMDL(TestMDLParts::Textures);
+    auto              asset    = TestMDLAsset(file.bytes);
+    StudioRenderAsset render;
+    Require(ErrorCode::None == BuildStudioRenderAsset(asset, render), "build textureless studio asset");
+    Require(!render.model.meshes.empty() && -1 == ResolveMDLTexture(render.model, 0, render.model.meshes.front().skinref), "skip mesh without a skin table");
+
+    TextureBinding binding{1, Diffuse};
+    StudioMaterial material;
+    material.textureIndex            = binding.slot;
+    material.normalTexture           = Normal;
+    material.flags                   = MDLTextureMasked;
+    asset.pTextureFile               = textures.bytes.data();
+    asset.textureFileBytes           = static_cast<std::uint32_t>(textures.bytes.size());
+    asset.pTextures                  = &binding;
+    asset.textureCount               = 1;
+    asset.pMaterials                 = &material;
+    asset.materialCount              = 1;
+    asset.extraModelFlags            = MDLModelOutline;
+    asset.shading.mask               = OutlineMask;
+    asset.shading.values.outlineSize = OutlineSize;
+
+    Require(ErrorCode::None == BuildStudioRenderAsset(asset, render), "build studio asset with separate textures");
+    binding.texture        = InvalidAssetId;
+    material.normalTexture = InvalidAssetId;
+    asset.shading          = {};
+    Require(1 == render.textureBindings.size() && 1 == render.textureBindings.front().slot && Diffuse == render.textureBindings.front().texture, "own the sparse texture bindings");
+    Require(1 == render.materials.size() && Normal == render.materials.front().normalTexture && MDLTextureMasked == render.materials.front().flags, "own the materials");
+    Require(OutlineMask == render.shading.mask && OutlineSize == render.shading.values.outlineSize, "own the shading overrides");
+    const auto& model = render.model;
+    RequireTestMDLModel(model);
+    Require(0 == ResolveMDLTexture(model, 0, 0) && 1 == ResolveMDLTexture(model, 1, 0), "resolve both skin families independently of bindings");
+
+    const auto metadata = GetStudioRecordingMetadata(model);
+    const auto recorded = ReadMDLRecordingMetadata(asset);
+    Require(recorded.boneCount == metadata.boneCount && recorded.textureCount == metadata.textureCount && recorded.bodySubmodels == metadata.bodySubmodels, "same recording limits from model and files");
+    const auto Check = [&](ErrorCode expected, std::uint32_t body, std::uint32_t submodel, std::uint32_t bones, const TextureBinding* pOverrides, std::uint32_t count) {
+        Require(expected == ValidateStudioSubmodelReference(metadata, body, submodel, bones, pOverrides, count), "selection from metadata");
+        Require(expected == ValidateMDLSubmodelReference(asset, body, submodel, bones, pOverrides, count), "selection from files");
+    };
+    const TextureBinding overrides[] = {{1, Diffuse}, {TestMDLTextureCount, Normal}};
+    Check(ErrorCode::None, 0, 1, TestMDLBoneCount, overrides, 1);
+    Check(ErrorCode::None, 1, 0, TestMDLBoneCount, nullptr, 0);
+    Check(ErrorCode::InvalidData, TestMDLBodyPartCount, 0, TestMDLBoneCount, nullptr, 0);
+    Check(ErrorCode::InvalidData, 1, TestMDLHeadSubmodels, TestMDLBoneCount, nullptr, 0);
+    Check(ErrorCode::InvalidData, 0, 0, TestMDLBoneCount - 1, nullptr, 0);
+    Check(ErrorCode::InvalidData, 0, 0, TestMDLBoneCount, overrides, 2);
+    Check(ErrorCode::InvalidData, 0, 0, TestMDLBoneCount, nullptr, 1);
+
+    //A mesh whose texture reference is missing from the T.mdl keeps its place, but resolves no texture.
+    PatchUInt32(file.bytes, file.meshes + TestMDLMeshSkinRefOffset, TestMDLSkinRefCount);
+    Require(ErrorCode::None == BuildStudioRenderAsset(asset, render), "build with a missing skin reference");
+    Require(TestMDLMeshCount == model.meshes.size() && -1 == ResolveMDLTexture(model, 0, model.meshes[0].skinref) && 1 == ResolveMDLTexture(model, 0, model.meshes[1].skinref), "skip only the unresolved mesh");
+
+    material.textureIndex = TestMDLTextureCount;
+    Require(ErrorCode::InvalidData == BuildStudioRenderAsset(asset, render), "reject invalid material slot");
+    Require(render.model.meshes.empty() && render.textureBindings.empty() && render.materials.empty() && !render.shading.mask, "failed rebuild clears all output");
 }
 
 //The texture a mesh draws, as GoldSrc's StudioDrawPoints picks it (the old StudioResolveTextureIndex cases).
@@ -1535,6 +1604,8 @@ static void TestMDLSkeleton()
     //ValidateMDLFile, which GoldSrc's loader matches, still accepts the order.
     const auto laterFile = MakeTestMDLSkeleton(later);
     Require(ValidateMDLFile(laterFile.data(), static_cast<std::uint32_t>(laterFile.size())) == ErrorCode::None, "the loader accepts any parent order");
+    StudioRenderAsset render;
+    Require(ErrorCode::None == BuildStudioRenderAsset(TestMDLAsset(laterFile), render), "render asset does not require chained bind matrices");
 
     auto nan          = s_TestSkeletonBones;
     nan[3].rotation.y = std::numeric_limits<float>::quiet_NaN();
@@ -1681,9 +1752,10 @@ static void TestMDLBindPoseEquivalence()
 
     const auto asset = TestMDLAsset(file.bytes);
 
-    MDLModel    model;
-    MDLSkeleton skeleton;
-    Require(BuildMDLModel(asset, model) == ErrorCode::None && BuildMDLSkeleton(asset, skeleton) == ErrorCode::None, "build the posed model");
+    StudioRenderAsset render;
+    MDLSkeleton       skeleton;
+    Require(BuildStudioRenderAsset(asset, render) == ErrorCode::None && BuildMDLSkeleton(asset, skeleton) == ErrorCode::None, "build the posed model");
+    const auto& model = render.model;
 
     const bool bSplitBones = std::any_of(model.vertices.begin(), model.vertices.end(), [](const MDLVertex& vertex) { return vertex.positionBone != vertex.normalBone; });
     Require(bSplitBones, "normals with their own bones");
@@ -2183,6 +2255,7 @@ int main()
     TestBSPFaceFrames();
     TestBSPWaterSubdivision();
     TestMDLBuild();
+    TestStudioRenderAsset();
     TestMDLTextureResolve();
     TestMDLPackedTextureNames();
     TestMDLRemapTextureNames();

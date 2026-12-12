@@ -23,6 +23,34 @@ The `*View` types borrow their arrays and strings for the duration of a call. Ev
 boundary is standard layout and trivially copyable (checked with `static_assert`): these types are also part of
 binary interfaces of consumers, so their layout, enumerator values and names do not change.
 
+## Studio render assets
+
+`BuildStudioRenderAsset` reads a borrowed `MDLAssetView` through `BuildMDLModel` and copies the static texture
+bindings, materials and shading overrides. The resulting `StudioRenderAsset` owns its arrays within one module.
+Only the view and its plain-data records cross module boundaries. The caller keeps the resources referenced by
+`AssetId` alive. Image storage, per-instance texture overrides and animated poses stay with the consumer.
+
+Other producers can populate the same asset after validating their input. The following conventions apply.
+
+- Positions are local to `positionBone`, normals to `normalBone`. Apply the final bone transform to the position
+  and only the rotation to the normal. Keep the original normal length, including zero. Bind matrices and the
+  default pose belong to the separate `MDLSkeleton`. Its stricter parent order and finite-value requirements
+  apply when building a skeleton. Ordinary MDL geometry still accepts the same files as before.
+- Keep triangle indices in GoldSrc order (alternate strip winding, fixed fan center). Keep every body part,
+  submodel and mesh in source order, including blank variants. A submodel index is local to its body part.
+  For a packed body value use `(body / base) % submodelCount` only with a valid divisor and count.
+- `ResolveMDLTexture` maps a mesh's `skinref` through the selected skin family, falling back to family zero.
+  Skip a mesh when it returns `-1`. Keep UVs in texels until the selected texture size is known. Preserve
+  texture names for packed images and player color remapping.
+- Bindings and materials use the resolved texture slot. A material's flags replace the source texture flags.
+  See `StudioMaterial` for replacement scaling and additional maps. Only masked shading parameters override
+  defaults. An instance can override a slot without changing the static asset. For ordinary textured drawing,
+  skip a slot with neither a binding nor an instance override.
+
+`GetStudioRecordingMetadata` derives the same selection limits from a built model as `ReadMDLRecordingMetadata`
+does from validated files. `ValidateStudioSubmodelReference` checks body part, submodel, pose bone count and
+override slots using only those limits. Matching counts alone do not establish skeleton or skin compatibility.
+
 ## Building
 
 Requires CMake 3.20 and a C++17 compiler; continuous integration builds with MSVC (Windows x86 and x64)
