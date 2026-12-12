@@ -1883,6 +1883,30 @@ static void TestStudioMaterialFileParse()
     Require(HasDiagnostic(file.diagnostics, StudioMaterialIssue::InvalidValue, "celshade_midpoint") && HasDiagnostic(file.diagnostics, StudioMaterialIssue::InvalidValue, "duck_model_origin"), "values that do not parse");
 }
 
+//The original material loader preserved offsets a later record left out, but reset a previously set scale
+//to zero. All three properties now keep their last valid value independently.
+static void TestRepeatedLowerBodyControl()
+{
+    constexpr float   Scale     = 1.25f;
+    constexpr float   StandingX = 4;
+    constexpr float   DuckingZ  = -6;
+    const std::string first     = R"({ "classname" "studio_lowerbody_control" "model_scale" "1.25" "model_origin" "4 0 0" })";
+    const std::string second    = R"({ "classname" "studio_lowerbody_control" "duck_model_origin" "0 0 -6" })";
+    const std::string invalid   = R"({ "classname" "studio_lowerbody_control" "model_scale" "bad" "model_origin" "1 2" })";
+
+    StudioMaterialFile file;
+    Require(ParseStudioMaterialFile(second.c_str(), file) == ErrorCode::None, "parse a duck offset alone");
+    Require(!file.lowerBody.bScale && !file.lowerBody.bOrigin && file.lowerBody.bDuckOrigin, "missing fields use the caller's defaults");
+    for (const auto& text : {first + second, first + second + invalid})
+    {
+        Require(ParseStudioMaterialFile(text.c_str(), file) == ErrorCode::None, "parse repeated lower body records");
+        const auto& control = file.lowerBody;
+        Require(control.bScale && control.scale == Scale, "omitted and malformed scales preserve the preceding scale");
+        Require(control.bOrigin && control.origin.x == StandingX && control.bDuckOrigin && control.duckOrigin.z == DuckingZ, "standing and ducking offsets are independent");
+    }
+    Require(HasDiagnostic(file.diagnostics, StudioMaterialIssue::InvalidValue, "model_scale"), "a malformed scale is reported");
+}
+
 //The entity syntax of GoldSrc's entity parser, with its quirks.
 static void TestStudioMaterialFileSyntax()
 {
@@ -2168,6 +2192,7 @@ int main()
     TestMDLTextureImage();
     TestMDLNamedRecords();
     TestStudioMaterialFileParse();
+    TestRepeatedLowerBodyControl();
     TestStudioMaterialFileSyntax();
     TestStudioMaterialFileApply();
     TestStudioMaterialRecords();
