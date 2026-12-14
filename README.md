@@ -30,6 +30,11 @@ bindings, materials and shading overrides. The resulting `StudioRenderAsset` own
 Only the view and its plain-data records cross module boundaries. The caller keeps the resources referenced by
 `AssetId` alive. Image storage, per-instance texture overrides and animated poses stay with the consumer.
 
+`GoldSrcRenderMDLVertexFrames.h` builds directions in the default pose. Call `BuildMDLBindPose` once for the
+whole model, then `BuildMDLSubmodelFrames` with each mesh's texture size and the vertex count already emitted.
+The indices remain in source corner order, including splits at mirrored UVs and opposed tangent directions.
+Use `MDLDirectionInBone` with the normal bone to return a direction to local coordinates.
+
 Other producers can populate the same asset after validating their input. The following conventions apply.
 
 - Positions are local to `positionBone`, normals to `normalBone`. Apply the final bone transform to the position
