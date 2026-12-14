@@ -1,5 +1,6 @@
 #include "GoldSrcRenderMDL.h"
 #include "GoldSrcRenderAssetUtil.h"
+#include "GoldSrcRenderMatrixUtil.h"
 
 #include <algorithm>
 #include <bitset>
@@ -95,12 +96,8 @@ constexpr std::size_t  MDLRemapHighOffset    = 15;
 constexpr std::size_t  MDLRemapNumberLength  = 3;
 constexpr std::int32_t MDLRemapDecimalBase   = 10;
 
-//Bone matrices (see MDLBone): the rows and columns of a Matrix4 and of its rotation part, and the half angles of
-//GoldSrc's AngleQuaternion.
-constexpr std::uint32_t MDLMatrixDimension         = 4;
-constexpr std::uint32_t MDLMatrixRotationDimension = 3;
-constexpr std::uint32_t MDLMatrixTranslationColumn = 3;
-constexpr double        MDLQuaternionHalfAngle     = 0.5;
+//The half angles of GoldSrc's AngleQuaternion.
+constexpr double MDLQuaternionHalfAngle = 0.5;
 
 static std::int16_t ReadInt16(const std::uint8_t* pBytes, std::size_t offset)
 {
@@ -816,6 +813,20 @@ std::int32_t ResolveMDLTexture(const MDLModel& model, std::uint32_t skin, std::i
     return texture;
 }
 
+std::int32_t FindMDLDrawnTexture(const MDLModel& model, std::int32_t skinref)
+{
+    //A header without skin references has no table, whatever family count it stores.
+    const auto families = model.skinRefCount ? std::max(model.skinFamilyCount, 1u) : 1u;
+    for (std::uint32_t skin = 0; skin < families; ++skin)
+    {
+        const auto texture = ResolveMDLTexture(model, skin, skinref);
+        if (texture >= 0)
+            return texture;
+    }
+
+    return -1;
+}
+
 //Whether a and b are the same letter in any case, or the same other character.
 static bool IsSameLetter(char a, char b)
 {
@@ -903,17 +914,6 @@ bool ResolveMDLRemapTexture(const std::string& fullName, MDLRemapTexture& remap)
     remap.mid  = ReadMDLRemapNumber(name, MDLRemapMidOffset);
     remap.high = bLowHigh ? ReadMDLRemapNumber(name, MDLRemapHighOffset) : 0;
     return true;
-}
-
-//Element (row, column) of a matrix, to write and to read.
-static float& MatrixElement(Matrix4& matrix, std::uint32_t row, std::uint32_t column)
-{
-    return matrix.values[row * MDLMatrixDimension + column];
-}
-
-static float MatrixElement(const Matrix4& matrix, std::uint32_t row, std::uint32_t column)
-{
-    return matrix.values[row * MDLMatrixDimension + column];
 }
 
 static bool ValidMatrix(const Matrix4& matrix)

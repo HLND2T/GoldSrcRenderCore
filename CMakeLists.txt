@@ -24,6 +24,7 @@ endif()
 add_library(GoldSrcRenderCore STATIC
   src/GoldSrcRenderAssetUtil.cpp
   src/GoldSrcRenderBSP.cpp
+  src/GoldSrcRenderMatrixUtil.h
   src/GoldSrcRenderMDL.cpp
   src/GoldSrcRenderMDLVertexFrames.cpp
   src/GoldSrcRenderStudioMaterialFile.cpp)

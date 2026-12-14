@@ -1,5 +1,6 @@
 #include "GoldSrcRenderMDLVertexFrames.h"
 #include "GoldSrcRenderAssetUtil.h"
+#include "GoldSrcRenderMatrixUtil.h"
 
 #include <algorithm>
 #include <array>
@@ -10,13 +11,19 @@
 
 namespace GoldSrcRender
 {
-constexpr std::size_t TriangleSize        = 3;
-constexpr std::size_t MatrixColumns       = 4;
-constexpr float       GridScale           = 1000.0f;
-constexpr float       MinEdgeOrDoubleArea = 0.0001f;
-constexpr float       MinAverage          = 0.001f;
-constexpr float       SmoothCutoff        = 0.5f;
-constexpr float       MinDirection        = 1e-6f;
+constexpr std::size_t TriangleSize = 3;
+
+//The smoothing rules of GoldSrc renderers that smooth studio normals. A renderer that keeps its own copy of these rules
+//for models without a default pose must use the same thresholds.
+//Shorter edges, and triangles with less than this double area, add nothing.
+constexpr float MinEdgeOrDoubleArea = 0.0001f;
+//A shorter weighted sum means opposite faces cancelled.
+constexpr float MinAverage = 0.001f;
+//Faces at least this far from the original normal (cosine) keep the hard edge.
+constexpr float SmoothCutoff = 0.5f;
+
+//Shorter normals and projected tangents have no direction.
+constexpr float MinDirection = 1e-6f;
 
 static Vector3 Difference(const Vector3& a, const Vector3& b)
 {
@@ -30,7 +37,7 @@ static void Add(Vector3& sum, const Vector3& v)
     sum.z += v.z;
 }
 
-static Vector3 Times(const Vector3& v, float factor)
+static Vector3 Scale(const Vector3& v, float factor)
 {
     return {v.x * factor, v.y * factor, v.z * factor};
 }
@@ -55,12 +62,12 @@ static float Length(const Vector3& v)
     return std::sqrt(Dot(v, v));
 }
 
-static bool Finite(const Vector3& v)
+static bool IsFinite(const Vector3& v)
 {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
-static Vector3 Unit(const Vector3& v)
+static Vector3 UnitVector(const Vector3& v)
 {
     const float scale = std::max({std::abs(v.x), std::abs(v.y), std::abs(v.z)});
     if (scale == 0)
@@ -72,12 +79,11 @@ static Vector3 Unit(const Vector3& v)
 
 static Vector3 Transform(const Matrix4& matrix, const Vector3& v, double w)
 {
-    const auto Row = [&](std::size_t row) {
-        const auto* p   = matrix.values.data() + row * MatrixColumns;
-        double      sum = w * p[3];
-        sum += double(p[0]) * v.x;
-        sum += double(p[1]) * v.y;
-        sum += double(p[2]) * v.z;
+    const auto Row = [&](std::uint32_t row) {
+        double sum = w * MatrixElement(matrix, row, MDLMatrixTranslationColumn);
+        sum += double(MatrixElement(matrix, row, 0)) * v.x;
+        sum += double(MatrixElement(matrix, row, 1)) * v.y;
+        sum += double(MatrixElement(matrix, row, 2)) * v.z;
         return static_cast<float>(sum);
     };
     return {Row(0), Row(1), Row(2)};
@@ -91,9 +97,9 @@ Vector3 MDLDirectionInBone(const MDLBone& bone, const Vector3& direction)
 bool IsMDLPositionQuantizable(const Vector3& position)
 {
     constexpr float Limit = static_cast<float>(std::numeric_limits<std::int64_t>::max());
-    return std::abs(position.x) * GridScale < Limit &&
-        std::abs(position.y) * GridScale < Limit &&
-        std::abs(position.z) * GridScale < Limit;
+    return std::abs(position.x) * MDLSmoothingGridScale < Limit &&
+        std::abs(position.y) * MDLSmoothingGridScale < Limit &&
+        std::abs(position.z) * MDLSmoothingGridScale < Limit;
 }
 
 //Grouping uses local coordinates so changing the default pose never joins points from different bones
@@ -103,7 +109,7 @@ using PointKey = std::tuple<std::uint8_t, std::int64_t, std::int64_t, std::int64
 static PointKey LocalPointKey(const MDLVertex& point)
 {
     const auto Quantize = [](float x) {
-        return static_cast<std::int64_t>(x * GridScale);
+        return static_cast<std::int64_t>(x * MDLSmoothingGridScale);
     };
     return {point.positionBone, Quantize(point.position.x), Quantize(point.position.y), Quantize(point.position.z)};
 }
@@ -127,7 +133,7 @@ static void AccumulateCorner(NormalSum& sum, const Vector3& face, float doubleAr
     const auto  u     = Divide(a, lengthA);
     const auto  v     = Divide(b, lengthB);
     const float angle = std::acos(std::clamp(Dot(u, v), -1.0f, 1.0f));
-    Add(sum.weighted, Times(face, angle * doubleArea));
+    Add(sum.weighted, Scale(face, angle * doubleArea));
     sum.negativeEdges = Difference(Difference(sum.negativeEdges, u), v);
     sum.edges += 2;
 }
@@ -153,7 +159,7 @@ static void AccumulateTriangle(
 static Vector3 SmoothDirection(const NormalSum& sum, const Vector3& original)
 {
     if (!sum.edges)
-        return Unit(original);
+        return UnitVector(original);
 
     const float length = Length(sum.weighted);
     if (length < MinAverage)
@@ -163,18 +169,18 @@ static Vector3 SmoothDirection(const NormalSum& sum, const Vector3& original)
         return extent > MinAverage ? Divide(mean, extent) : Vector3{};
     }
 
-    const auto  average    = length > MinAverage ? Divide(sum.weighted, length) : Vector3{};
+    const auto  average    = Divide(sum.weighted, length);
     const float similarity = Dot(average, original);
     if (similarity < SmoothCutoff)
-        return Unit(original);
+        return UnitVector(original);
 
     const float blend     = std::min(1.0f, (similarity - SmoothCutoff) / (1 - SmoothCutoff));
     auto        direction = original;
-    Add(direction, Times(Difference(average, original), blend));
-    return Unit(direction);
+    Add(direction, Scale(Difference(average, original), blend));
+    return UnitVector(direction);
 }
 
-static MDLFrameStatus BindPoint(const MDLVertex& point, const MDLSkeleton& skeleton, MDLBindPose& pose)
+static MDLFrameStatus AppendBindPoint(const MDLVertex& point, const MDLSkeleton& skeleton, MDLBindPose& pose)
 {
     if (point.positionBone >= skeleton.bones.size() || point.normalBone >= skeleton.bones.size())
         return MDLFrameStatus::InvalidData;
@@ -183,7 +189,7 @@ static MDLFrameStatus BindPoint(const MDLVertex& point, const MDLSkeleton& skele
     MDLFrameVertex vertex;
     vertex.position = Transform(bone.bindMatrix, point.position, 1);
     vertex.normal   = Transform(skeleton.bones[point.normalBone].bindMatrix, point.normal, 0);
-    if (!Finite(vertex.position) || !Finite(vertex.normal))
+    if (!IsFinite(vertex.position) || !IsFinite(vertex.normal))
         return MDLFrameStatus::InvalidData;
 
     //Check the rounded position with the same operation order as an inverse bind on the stored float.
@@ -216,7 +222,7 @@ MDLFrameStatus BuildMDLBindPose(const MDLModel& model, const MDLSkeleton& skelet
     groups.reserve(model.vertices.size());
     for (const auto& point : model.vertices)
     {
-        const auto status = BindPoint(point, skeleton, result);
+        const auto status = AppendBindPoint(point, skeleton, result);
         if (status != MDLFrameStatus::Success)
             return status;
         groups.push_back(&sums[LocalPointKey(point)]);
@@ -242,8 +248,8 @@ MDLFrameStatus BuildMDLBindPose(const MDLModel& model, const MDLSkeleton& skelet
         auto& vertex = result.vertices[i];
         //Keep the original normal length until after the hard edge comparison.
         vertex.smoothNormal = SmoothDirection(*groups[i], vertex.normal);
-        vertex.normal       = Unit(vertex.normal);
-        if (!Finite(vertex.smoothNormal) || !Finite(vertex.normal))
+        vertex.normal       = UnitVector(vertex.normal);
+        if (!IsFinite(vertex.smoothNormal) || !IsFinite(vertex.normal))
             return MDLFrameStatus::InvalidData;
     }
     pose = std::move(result);
@@ -261,7 +267,7 @@ using Triangle = std::array<FrameCorner, TriangleSize>;
 
 static Vector3 Project(const Vector3& tangent, const Vector3& normal)
 {
-    return Difference(tangent, Times(normal, Dot(normal, tangent)));
+    return Difference(tangent, Scale(normal, Dot(normal, tangent)));
 }
 
 //Take derivatives in counterclockwise order. Only the sign of the determinant affects the unit direction.
@@ -281,7 +287,7 @@ static void SetTriangleDirections(Triangle& corners)
         return;
 
     const float sign    = determinant < 0 ? -1.0f : 1.0f;
-    const auto  tangent = Times(Unit(Difference(Times(u, ev), Times(v, dv))), sign);
+    const auto  tangent = Scale(UnitVector(Difference(Scale(u, ev), Scale(v, dv))), sign);
     auto        normals = a.normal;
     Add(normals, b.normal);
     Add(normals, c.normal);
@@ -292,7 +298,7 @@ static void SetTriangleDirections(Triangle& corners)
         vertex.handedness    = handedness;
         const auto direction = Project(tangent, vertex.normal);
         if (Length(direction) > MinDirection)
-            vertex.tangent = Unit(direction);
+            vertex.tangent = UnitVector(direction);
     }
 }
 
@@ -323,7 +329,7 @@ struct TangentArc
     Vector3       last;
     std::uint32_t index{};
 
-    bool Include(const Vector3& direction, const Vector3& normal)
+    bool TryInclude(const Vector3& direction, const Vector3& normal)
     {
         if (Dot(first, direction) < 0 || Dot(last, direction) < 0)
             return false;
@@ -348,7 +354,7 @@ static void FinishTangent(MDLFrameVertex& vertex)
         const auto axis = std::abs(n.x) < std::abs(n.y) ? Vector3{1, 0, 0} : Vector3{0, 1, 0};
         tangent         = Cross(axis, n);
     }
-    vertex.tangent = Unit(tangent);
+    vertex.tangent = UnitVector(tangent);
 }
 
 static MDLFrameStatus GroupCorners(std::vector<FrameCorner>& corners, std::size_t budget, MDLSubmodelFrames& result)
@@ -366,7 +372,7 @@ static MDLFrameStatus GroupCorners(std::vector<FrameCorner>& corners, std::size_
 
         auto& index = result.indices[corner.offset];
         auto  arc   = arcs.begin();
-        while (arc != arcs.end() && !arc->Include(point.tangent, point.normal))
+        while (arc != arcs.end() && !arc->TryInclude(point.tangent, point.normal))
             ++arc;
         if (arc == arcs.end())
         {
@@ -390,7 +396,7 @@ static MDLFrameStatus GroupCorners(std::vector<FrameCorner>& corners, std::size_
     return MDLFrameStatus::Success;
 }
 
-static bool AppendMesh(
+static bool AppendMeshCorners(
     const MDLModel&           model,
     const MDLMesh&            mesh,
     const MDLBindPose&        pose,
@@ -437,21 +443,11 @@ MDLFrameStatus BuildMDLSubmodelFrames(
         submodel.firstMesh > model.meshes.size() || submodel.meshCount > model.meshes.size() - submodel.firstMesh)
         return MDLFrameStatus::InvalidData;
 
-    std::size_t cornerCount = 0;
-    for (std::size_t i = 0; i < submodel.meshCount; ++i)
-    {
-        const auto count = model.meshes[submodel.firstMesh + i].indexCount;
-        if (count > model.indices.size() - cornerCount)
-            return MDLFrameStatus::InvalidData;
-        cornerCount += count;
-    }
-
     std::vector<FrameCorner> corners;
-    corners.reserve(cornerCount);
     for (std::size_t i = 0; i < submodel.meshCount; ++i)
     {
         const auto& mesh = model.meshes[submodel.firstMesh + i];
-        if (!AppendMesh(model, mesh, pose, meshTextureSizes[i], corners))
+        if (!AppendMeshCorners(model, mesh, pose, meshTextureSizes[i], corners))
             return MDLFrameStatus::InvalidData;
     }
 

@@ -32,6 +32,7 @@ Only the view and its plain-data records cross module boundaries. The caller kee
 
 `GoldSrcRenderMDLVertexFrames.h` builds directions in the default pose. Call `BuildMDLBindPose` once for the
 whole model, then `BuildMDLSubmodelFrames` with each mesh's texture size and the vertex count already emitted.
+`FindMDLDrawnTexture` picks the texture that sizes a mesh; a mesh without one uses `MDLUnscaledTextureSize`.
 The indices remain in source corner order, including splits at mirrored UVs and opposed tangent directions.
 Use `MDLDirectionInBone` with the normal bone to return a direction to local coordinates.
 

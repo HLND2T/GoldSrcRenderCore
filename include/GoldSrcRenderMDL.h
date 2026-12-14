@@ -264,6 +264,10 @@ ErrorCode BuildStudioRenderAsset(const MDLAssetView& asset, StudioRenderAsset& r
 //such meshes are not drawn.
 std::int32_t ResolveMDLTexture(const MDLModel& model, std::uint32_t skin, std::int32_t skinref);
 
+//The texture a mesh with skinref shows: that of the first skin family, else of the first family that draws it. -1 when
+//no family does.
+std::int32_t FindMDLDrawnTexture(const MDLModel& model, std::int32_t skinref);
+
 //The packed images a texture name gives (see MDLPackedTexture); none for other names.
 MDLPackedTexture ParseMDLPackedTextureName(const std::string& name);
 

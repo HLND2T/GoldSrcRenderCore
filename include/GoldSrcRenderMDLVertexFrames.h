@@ -2,16 +2,26 @@
 
 #include "GoldSrcRenderMDL.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
 namespace GoldSrcRender
 {
-//Directions and positions in the model's default pose. The sign multiplies cross(normal, tangent).
+//Smoothing groups points by position bone and by coordinates in that bone truncated to 1 / MDLSmoothingGridScale.
+constexpr float MDLSmoothingGridScale = 1000.0f;
+
+//The texture size of a mesh that draws no texture: its texel coordinates are used unscaled.
+constexpr Vector2 MDLUnscaledTextureSize{1, 1};
+
+//Directions and positions in the model's default pose.
 struct MDLFrameVertex
 {
     Vector3      position;
     Vector3      normal;
     Vector3      smoothNormal;
     Vector3      tangent;
-    float        handedness{1};
+    float        handedness{1}; //multiplies cross(normal, tangent) to give the bitangent
     Vector2      texcoord;
     Vector2      texelTexcoord;
     std::uint8_t positionBone{};
@@ -31,7 +41,7 @@ struct MDLSubmodelFrames
     std::vector<std::uint32_t>  indices;
 };
 
-enum class MDLFrameStatus
+enum class MDLFrameStatus : std::uint32_t
 {
     Success,
     InvalidData,
@@ -48,7 +58,7 @@ Vector3 MDLDirectionInBone(const MDLBone& bone, const Vector3& direction);
 //Builds one point per source vertex. Smoothing spans all meshes and submodels before any seams split.
 MDLFrameStatus BuildMDLBindPose(const MDLModel& model, const MDLSkeleton& skeleton, MDLBindPose& pose);
 
-//meshTextureSizes has one positive size per mesh in this submodel. Use {1, 1} for unscaled texel coordinates.
+//meshTextureSizes has one positive size per mesh in this submodel; MDLUnscaledTextureSize keeps texel coordinates.
 //previousVertices counts the vertices already emitted for earlier submodels, including their seams.
 MDLFrameStatus BuildMDLSubmodelFrames(
     const MDLModel&             model,

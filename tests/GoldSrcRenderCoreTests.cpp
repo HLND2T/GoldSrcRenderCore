@@ -14,6 +14,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <string>
 #include <vector>
@@ -2269,16 +2270,18 @@ static void TestStudioShadingParamRoundTrip()
 //The last two corners have different position bones. In their own coordinates all three points coincide.
 static void TestBindSpaceFrames()
 {
-    constexpr float Side      = 128;
-    constexpr float Tolerance = 1e-5f;
-    MDLSkeleton     skeleton;
+    constexpr float       Side         = 128;
+    constexpr float       Tolerance    = 1e-5f;
+    constexpr std::size_t TranslationX = 3;
+    constexpr std::size_t TranslationY = 7;
+    MDLSkeleton           skeleton;
     skeleton.bones.resize(3);
-    auto& x                       = skeleton.bones[1];
-    x.bindMatrix.values[3]        = 1;
-    x.inverseBindMatrix.values[3] = -1;
-    auto& y                       = skeleton.bones[2];
-    y.bindMatrix.values[7]        = 1;
-    y.inverseBindMatrix.values[7] = -1;
+    auto& x                                  = skeleton.bones[1];
+    x.bindMatrix.values[TranslationX]        = 1;
+    x.inverseBindMatrix.values[TranslationX] = -1;
+    auto& y                                  = skeleton.bones[2];
+    y.bindMatrix.values[TranslationY]        = 1;
+    y.inverseBindMatrix.values[TranslationY] = -1;
     const Vector3 tilted{0.6f, 0, 0.8f};
     MDLModel      model;
     model.vertices = {{{}, tilted, {}, 0, 0}, {{}, tilted, {0, 1}, 1, 0}, {{}, tilted, {1, 0}, 2, 0}};
@@ -2294,21 +2297,38 @@ static void TestBindSpaceFrames()
     const auto& corner = frames.vertices.at(frames.indices.front());
     Require(std::abs(corner.tangent.y - 1) < Tolerance && corner.handedness == -1, "small mirrored chart follows positive U");
 
-    constexpr float ThinLength = 53, ThinHeight = 0.23f;
-    y.bindMatrix.values[3]        = ThinLength;
-    y.bindMatrix.values[7]        = ThinHeight;
-    y.inverseBindMatrix.values[3] = -ThinLength;
-    y.inverseBindMatrix.values[7] = -ThinHeight;
-    model.indices                 = {2, 1, 0};
+    constexpr float ThinLength               = 53;
+    constexpr float ThinHeight               = 0.23f;
+    y.bindMatrix.values[TranslationX]        = ThinLength;
+    y.bindMatrix.values[TranslationY]        = ThinHeight;
+    y.inverseBindMatrix.values[TranslationX] = -ThinLength;
+    y.inverseBindMatrix.values[TranslationY] = -ThinHeight;
+    model.indices                            = {2, 1, 0};
     Require(MDLFrameStatus::Success == BuildMDLBindPose(model, skeleton, pose), "thin triangle");
     Require(std::abs(pose.vertices.front().smoothNormal.x + 1) < Tolerance, "thin corner uses the negative edge mean");
 
-    constexpr float LargePosition = 9.1e15f;
-    constexpr float LargeOffset   = 0x1p77f;
-    model.vertices[1].position.x  = LargePosition;
-    x.bindMatrix.values[3]        = LargeOffset;
-    x.inverseBindMatrix.values[3] = -LargeOffset;
+    constexpr float LargePosition            = 9.1e15f;
+    constexpr float LargeOffset              = 0x1p77f;
+    model.vertices[1].position.x             = LargePosition;
+    x.bindMatrix.values[TranslationX]        = LargeOffset;
+    x.inverseBindMatrix.values[TranslationX] = -LargeOffset;
     Require(MDLFrameStatus::PositionOutOfRange == BuildMDLBindPose(model, skeleton, pose), "float bind round trip exceeds the grid");
+}
+
+//The first family draws nothing for the second reference, the second family does.
+static void TestMDLDrawnTexture()
+{
+    constexpr std::int32_t Undrawn = -1;
+    MDLModel               model;
+    model.textures.resize(2);
+    model.skinRefCount    = 2;
+    model.skinFamilyCount = 2;
+    model.skinRefs        = {0, Undrawn, 1, 1};
+    Require(0 == FindMDLDrawnTexture(model, 0), "the first family draws the first reference");
+    Require(1 == FindMDLDrawnTexture(model, 1), "a later family draws a reference the first does not");
+    Require(Undrawn == FindMDLDrawnTexture(model, 2), "an out-of-range reference draws nothing");
+    model.skinRefCount = 0;
+    Require(Undrawn == FindMDLDrawnTexture(model, 0), "a model without references has no skin table");
 }
 
 static void TestFrameSeams()
@@ -2341,7 +2361,8 @@ static void TestFrameSeams()
     Require(frames.indices.front() != frames.indices[frames.indices.size() - Corners], "opposed tangents never share a vertex");
     const auto                              original = frames;
     const auto                              indices  = model.indices;
-    std::array<unsigned, Directions.size()> order{0, 1, 2, 3, 4};
+    std::array<unsigned, Directions.size()> order;
+    std::iota(order.begin(), order.end(), 0u);
     do
     {
         for (std::size_t i = 0; i < order.size(); ++i)
@@ -2385,6 +2406,7 @@ int main()
     TestMDLSkeletonSignature();
     TestMDLBindPoseEquivalence();
     TestBindSpaceFrames();
+    TestMDLDrawnTexture();
     TestFrameSeams();
     TestMDLTextureImage();
     TestMDLNamedRecords();
