@@ -1,5 +1,6 @@
 #include "GoldSrcRenderBSPTestFile.h"
 #include "GoldSrcRenderMDLTestFile.h"
+#include "GoldSrcRenderMDLVertexFrames.h"
 #include "GoldSrcRenderCoreTestUtil.h"
 #include "GoldSrcRenderStudioMaterialFile.h"
 
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <string>
 #include <vector>
@@ -2265,6 +2267,119 @@ static void TestStudioShadingParamRoundTrip()
     }
 }
 
+//The last two corners have different position bones. In their own coordinates all three points coincide.
+static void TestBindSpaceFrames()
+{
+    constexpr float       Side         = 128;
+    constexpr float       Tolerance    = 1e-5f;
+    constexpr std::size_t TranslationX = 3;
+    constexpr std::size_t TranslationY = 7;
+    MDLSkeleton           skeleton;
+    skeleton.bones.resize(3);
+    auto& x                                  = skeleton.bones[1];
+    x.bindMatrix.values[TranslationX]        = 1;
+    x.inverseBindMatrix.values[TranslationX] = -1;
+    auto& y                                  = skeleton.bones[2];
+    y.bindMatrix.values[TranslationY]        = 1;
+    y.inverseBindMatrix.values[TranslationY] = -1;
+    const Vector3 tilted{0.6f, 0, 0.8f};
+    MDLModel      model;
+    model.vertices = {{{}, tilted, {}, 0, 0}, {{}, tilted, {0, 1}, 1, 0}, {{}, tilted, {1, 0}, 2, 0}};
+    model.indices  = {0, 2, 1};
+    model.meshes   = {{0, 3, 0}};
+    MDLSubmodel part;
+    part.meshCount = 1;
+    MDLBindPose       pose;
+    MDLSubmodelFrames frames;
+    Require(MDLFrameStatus::Success == BuildMDLBindPose(model, skeleton, pose), "bind pose of a cross-bone triangle");
+    Require(pose.vertices.front().smoothNormal.z > tilted.z, "smooth in the common pose");
+    Require(MDLFrameStatus::Success == BuildMDLSubmodelFrames(model, part, pose, {{Side, Side}}, 0, frames), "small chart");
+    const auto& corner = frames.vertices.at(frames.indices.front());
+    Require(std::abs(corner.tangent.y - 1) < Tolerance && corner.handedness == -1, "small mirrored chart follows positive U");
+
+    constexpr float ThinLength               = 53;
+    constexpr float ThinHeight               = 0.23f;
+    y.bindMatrix.values[TranslationX]        = ThinLength;
+    y.bindMatrix.values[TranslationY]        = ThinHeight;
+    y.inverseBindMatrix.values[TranslationX] = -ThinLength;
+    y.inverseBindMatrix.values[TranslationY] = -ThinHeight;
+    model.indices                            = {2, 1, 0};
+    Require(MDLFrameStatus::Success == BuildMDLBindPose(model, skeleton, pose), "thin triangle");
+    Require(std::abs(pose.vertices.front().smoothNormal.x + 1) < Tolerance, "thin corner uses the negative edge mean");
+
+    constexpr float LargePosition            = 9.1e15f;
+    constexpr float LargeOffset              = 0x1p77f;
+    model.vertices[1].position.x             = LargePosition;
+    x.bindMatrix.values[TranslationX]        = LargeOffset;
+    x.inverseBindMatrix.values[TranslationX] = -LargeOffset;
+    Require(MDLFrameStatus::PositionOutOfRange == BuildMDLBindPose(model, skeleton, pose), "float bind round trip exceeds the grid");
+}
+
+//The first family draws nothing for the second reference, the second family does.
+static void TestMDLDrawnTexture()
+{
+    constexpr std::int32_t Undrawn = -1;
+    MDLModel               model;
+    model.textures.resize(2);
+    model.skinRefCount    = 2;
+    model.skinFamilyCount = 2;
+    model.skinRefs        = {0, Undrawn, 1, 1};
+    Require(0 == FindMDLDrawnTexture(model, 0), "the first family draws the first reference");
+    Require(1 == FindMDLDrawnTexture(model, 1), "a later family draws a reference the first does not");
+    Require(Undrawn == FindMDLDrawnTexture(model, 2), "an out-of-range reference draws nothing");
+    model.skinRefCount = 0;
+    Require(Undrawn == FindMDLDrawnTexture(model, 0), "a model without references has no skin table");
+}
+
+static void TestFrameSeams()
+{
+    constexpr Vector3                Up{0, 0, 1};
+    constexpr Vector3                Slant{-0.6f, 0.8f, 0};
+    constexpr std::array<Vector3, 5> Directions{{{1, 0, 0}, {0, 1, 0}, Slant, Slant, {-1, 0, 0}}};
+    constexpr std::size_t            Corners = 3;
+    MDLModel                         model;
+    model.vertices.push_back({{}, Up, {}});
+    for (const auto& direction : Directions)
+    {
+        const auto index = static_cast<std::uint32_t>(model.vertices.size());
+        model.vertices.push_back({direction, Up, {1, 0}});
+        model.vertices.push_back({{-direction.y, direction.x, 0}, Up, {0, 1}});
+        model.indices.insert(model.indices.end(), {0, index + 1, index});
+    }
+    model.meshes = {{0, static_cast<std::uint32_t>(model.indices.size()), 0}};
+    MDLSubmodel part;
+    part.meshCount = 1;
+    MDLSkeleton skeleton;
+    skeleton.bones.resize(1);
+    MDLBindPose pose;
+    Require(MDLFrameStatus::Success == BuildMDLBindPose(model, skeleton, pose), "shared seam pose");
+    MDLSubmodelFrames          frames;
+    const std::vector<Vector2> sizes{{1, 1}};
+    Require(MDLFrameStatus::Success == BuildMDLSubmodelFrames(model, part, pose, sizes, 0, frames), "opposing chart");
+    const auto count            = frames.vertices.size();
+    const auto previousVertices = MaxVertices - count;
+    Require(frames.indices.front() != frames.indices[frames.indices.size() - Corners], "opposed tangents never share a vertex");
+    const auto                              original = frames;
+    const auto                              indices  = model.indices;
+    std::array<unsigned, Directions.size()> order;
+    std::iota(order.begin(), order.end(), 0u);
+    do
+    {
+        for (std::size_t i = 0; i < order.size(); ++i)
+            std::copy_n(indices.begin() + Corners * order[i], Corners, model.indices.begin() + Corners * i);
+        Require(MDLFrameStatus::Success == BuildMDLSubmodelFrames(model, part, pose, sizes, previousVertices, frames), "seams fit MaxVertices exactly");
+        Require(count == frames.vertices.size(), "permutation preserves the number of splits");
+        for (std::size_t i = 0; i < order.size(); ++i)
+        {
+            const auto& expected = original.vertices.at(original.indices[Corners * order[i]]).tangent;
+            const auto& actual   = frames.vertices.at(frames.indices[Corners * i]).tangent;
+            Require(expected.x == actual.x && expected.y == actual.y, "permutation preserves each tangent");
+        }
+    } while (std::next_permutation(order.begin(), order.end()));
+    Require(MDLFrameStatus::TooManyVertices == BuildMDLSubmodelFrames(model, part, pose, sizes, previousVertices + 1, frames), "one seam vertex over MaxVertices");
+    Require(frames.vertices.empty() && frames.indices.empty(), "a failed split publishes no partial frames");
+}
+
 int main()
 {
     TestBSPDrawnFaces();
@@ -2290,6 +2405,9 @@ int main()
     TestMDLSkeleton();
     TestMDLSkeletonSignature();
     TestMDLBindPoseEquivalence();
+    TestBindSpaceFrames();
+    TestMDLDrawnTexture();
+    TestFrameSeams();
     TestMDLTextureImage();
     TestMDLNamedRecords();
     TestStudioMaterialFileParse();
