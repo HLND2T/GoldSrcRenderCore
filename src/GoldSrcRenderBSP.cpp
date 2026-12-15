@@ -1028,9 +1028,13 @@ static ErrorCode ValidateBSPFaces(const BSPFileView& file, const std::vector<BSP
         if (texture.category != BSPFaceCategory::Drawn || texture.bUnlit || !lightBytes || face.lightOffset == BSPAbsentOffset)
             continue;
 
-        const auto luxels = extents.LuxelWidth() * extents.LuxelHeight();
+        if (face.lightOffset < 0)
+            return ErrorCode::InvalidData;
 
-        if (face.lightOffset < 0 || !ValidRange(lightBytes, face.lightOffset, CountFaceStyles(face) * luxels, BSPLightSampleBytes))
+        //Without styles WriteFaceLightmap reads no samples, even if the unused offset lies past the lump.
+        const auto styles = CountFaceStyles(face);
+        const auto luxels = extents.LuxelWidth() * extents.LuxelHeight();
+        if (styles && !ValidRange(lightBytes, face.lightOffset, styles * luxels, BSPLightSampleBytes))
             return ErrorCode::InvalidData;
     }
 

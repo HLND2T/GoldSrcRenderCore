@@ -239,8 +239,26 @@ static void TestBSPWorldBuild()
     Require(world.surfaces[2].styles[1] == TestBSPAnimatedStyle && world.surfaces[2].styles[2] == TestBSPNoStyle, "surfaces keep their lightstyles");
     Require(!world.bFullbright, "a lit world is not fully bright");
 
+    //Only a face without styles can ignore an offset past the lighting lump here.
+    auto           lumps            = MakeTestBSPLumps();
+    constexpr auto floorLightOffset = TestBSPFloorFace * TestBSPFaceBytes + TestBSPFaceLightOffset;
+    const auto     pastLighting     = static_cast<std::uint32_t>(lumps[BSPLightingLump].size()) + 1;
+    PatchUInt32(lumps[BSPFaceLump], floorLightOffset, pastLighting);
+    const auto invalidFloor = AssembleTestBSP(lumps);
+    Require(ErrorCode::InvalidData == ValidateBSPAsset(TestBSPAsset(invalidFloor, bindings)), "a lit face requires an offset inside the lighting lump");
+
+    lumps[BSPFaceLump][TestBSPFloorFace * TestBSPFaceBytes + TestBSPFaceStyleOffset] = TestBSPNoStyle;
+    const auto unusedOffset                                                          = AssembleTestBSP(lumps);
+    BSPWorld   noFloorSamples;
+    Require(ErrorCode::None == BuildBSPWorld(TestBSPAsset(unusedOffset, bindings), noFloorSamples), "ignore the unused offset of a face without styles");
+    Require(SameLuxel(noFloorSamples, 0, 0, 0, black) && SameLuxel(noFloorSamples, 0, 19, 4, TestBSPFloor2Sample), "the floor stays black and floor2 keeps its samples");
+
+    PatchUInt32(lumps[BSPFaceLump], floorLightOffset, static_cast<std::uint32_t>(TestBSPNoOffset - 1));
+    const auto negativeOffset = AssembleTestBSP(lumps);
+    Require(ErrorCode::InvalidData == ValidateBSPAsset(TestBSPAsset(negativeOffset, bindings)), "reject invalid negative offsets even without styles");
+
     //An unlit face takes no room: with the floor unlit, the faces after it are packed from the corner.
-    auto lumps = MakeTestBSPLumps();
+    lumps = MakeTestBSPLumps();
     PatchUInt16(lumps[BSPFaceLump], TestBSPFaceInfoOffset, static_cast<std::uint16_t>(TestBSPTriggerSlot));
     const auto unlitFloor = AssembleTestBSP(lumps);
 
