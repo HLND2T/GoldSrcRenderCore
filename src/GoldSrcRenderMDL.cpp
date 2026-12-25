@@ -1,4 +1,5 @@
 #include "GoldSrcRenderMDL.h"
+#include "GoldSrcRenderMDLOutlineShells.h"
 #include "GoldSrcRenderAssetUtil.h"
 #include "GoldSrcRenderMatrixUtil.h"
 
@@ -742,6 +743,77 @@ static void BuildMDLTextureHeader(const std::uint8_t* pHeader, MDLModel& model)
         model.skinRefs.push_back(ReadInt16(pHeader, static_cast<std::size_t>(skinRefs) + i * MDLSkinRefBytes));
 }
 
+//Whether texture texture of a validated texture header can be that of an outline shell: all its pixels have one color,
+//drawn opaque and culling back faces, by the flags of the file.
+static bool IsMDLOutlineTexture(const std::uint8_t* pHeader, std::uint32_t texture)
+{
+    const auto textures = static_cast<std::size_t>(ReadInt32(pHeader, MDLTextureIndexOffset));
+    const auto record   = textures + std::size_t(texture) * MDLTextureBytes;
+    const auto flags    = ReadUInt32(pHeader, record + MDLTextureFlagsOffset);
+
+    if (flags & (MDLTextureAlpha | MDLTextureAdditive | MDLTextureMasked | MDLTextureDoubleFace))
+        return false;
+
+    const auto pPixels    = pHeader + ReadInt32(pHeader, record + MDLTextureIndexFieldOffset);
+    const auto pixelCount = std::size_t(ReadUInt32(pHeader, record + MDLTextureWidthOffset)) * ReadUInt32(pHeader, record + MDLTextureHeightOffset);
+    const auto pPalette   = pPixels + pixelCount;
+
+    const auto HasFirstColor = [&](std::uint8_t index) {
+        const auto pFirst = pPalette + std::size_t(pPixels[0]) * MDLPaletteColorBytes;
+        const auto pColor = pPalette + std::size_t(index) * MDLPaletteColorBytes;
+
+        return std::equal(pFirst, pFirst + MDLPaletteColorBytes, pColor);
+    };
+
+    return pixelCount && std::all_of(pPixels, pPixels + pixelCount, HasFirstColor);
+}
+
+//Leaves out the triangles of meshes, ascending indices in MDLModel::meshes, and marks them as outline shells. The
+//triangles of the other meshes stay contiguous, in mesh order.
+static void RemoveMDLShellTriangles(const std::vector<std::uint32_t>& shells, MDLModel& model)
+{
+    for (const auto shell : shells)
+        model.meshes[shell].bOutlineShell = true;
+
+    std::vector<std::uint32_t> indices;
+
+    for (auto& mesh : model.meshes)
+    {
+        const auto first = model.indices.begin() + mesh.firstIndex;
+
+        if (mesh.bOutlineShell)
+            mesh.indexCount = 0;
+
+        mesh.firstIndex = static_cast<std::uint32_t>(indices.size());
+        indices.insert(indices.end(), first, first + mesh.indexCount);
+    }
+
+    model.indices = std::move(indices);
+}
+
+//Leaves out the triangles of the outline shells of a validated asset (see FindMDLOutlineShells). The skeleton is built
+//only for a model with a texture a shell can draw.
+static void RemoveMDLOutlineShells(const MDLAssetView& asset, MDLModel& model)
+{
+    const auto pHeader = GetMDLTextureHeader(asset);
+
+    std::vector<bool> outlineTextures;
+
+    for (std::uint32_t i = 0; i < model.textures.size(); ++i)
+        outlineTextures.push_back(IsMDLOutlineTexture(pHeader, i));
+
+    const bool bCandidates = std::find(outlineTextures.begin(), outlineTextures.end(), true) != outlineTextures.end();
+
+    if (bCandidates)
+    {
+        MDLSkeleton skeleton;
+        const auto  code = BuildMDLSkeleton(asset, skeleton);
+
+        if (Succeeded(code))
+            RemoveMDLShellTriangles(FindMDLOutlineShells(model, skeleton, outlineTextures), model);
+    }
+}
+
 ErrorCode BuildMDLModel(const MDLAssetView& asset, MDLModel& model)
 {
     model = {};
@@ -777,6 +849,7 @@ ErrorCode BuildMDLModel(const MDLAssetView& asset, MDLModel& model)
     }
 
     BuildMDLTextureHeader(GetMDLTextureHeader(asset), model);
+    RemoveMDLOutlineShells(asset, model);
 
     return ErrorCode::None;
 }

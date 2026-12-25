@@ -26,8 +26,11 @@ add_library(GoldSrcRenderCore STATIC
   src/GoldSrcRenderBSP.cpp
   src/GoldSrcRenderMatrixUtil.h
   src/GoldSrcRenderMDL.cpp
+  src/GoldSrcRenderMDLOutlineShells.cpp
+  src/GoldSrcRenderMDLOutlineShells.h
   src/GoldSrcRenderMDLVertexFrames.cpp
-  src/GoldSrcRenderStudioMaterialFile.cpp)
+  src/GoldSrcRenderStudioMaterialFile.cpp
+  src/GoldSrcRenderVectorUtil.h)
 target_compile_features(GoldSrcRenderCore PUBLIC cxx_std_17)
 target_include_directories(GoldSrcRenderCore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 set_target_properties(GoldSrcRenderCore PROPERTIES POSITION_INDEPENDENT_CODE ON)

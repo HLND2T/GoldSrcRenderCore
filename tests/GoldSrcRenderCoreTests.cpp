@@ -1204,6 +1204,187 @@ static void TestMDLBuild()
 }
 
 //The model and its static bindings outlive the input view. File and model selection limits agree.
+//A cube and, in ShellMesh, a cube of one color around it, inside out, as models with an outline of their own have it.
+constexpr float         TestShellBodyExtent = 10;
+constexpr float         TestShellExtent     = 10.1f;
+constexpr std::uint32_t TestShellMesh       = 1;
+constexpr std::uint32_t TestCubeIndices     = 36;
+
+//The meshes are the body, the shell and another body, drawing textures 0, 1 and 0 in the only skin family.
+static TestMDLGeometry MakeTestShellGeometry(const std::vector<Vector3>& shell)
+{
+    TestMDLGeometry geometry;
+    geometry.bodyParts    = {{{{TestMDLCube(TestShellBodyExtent, false), 0}, {shell, 1}, {TestMDLCube(TestShellBodyExtent / 2, false), 0}}}};
+    geometry.textures     = {{"body.bmp", 0, false}, {"outline.bmp", 0, true}};
+    geometry.skinFamilies = {{0, 1}};
+
+    return geometry;
+}
+
+//How many meshes of geometry BuildMDLModel marks as outline shells. Those have no triangles, the others the ones of
+//geometry, and the triangles stay contiguous, in mesh order.
+static std::size_t CountOutlineShells(const TestMDLGeometry& geometry)
+{
+    const auto file = MakeTestMDLGeometry(geometry);
+
+    MDLModel model;
+    Require(ErrorCode::None == BuildMDLModel(TestMDLAsset(file), model), "build the outline shell model");
+
+    std::size_t shells = 0;
+    std::size_t mesh   = 0;
+    std::size_t index  = 0;
+
+    for (const auto& bodyPart : geometry.bodyParts)
+    {
+        for (const auto& submodel : bodyPart)
+        {
+            for (const auto& triangles : submodel)
+            {
+                const auto& built    = model.meshes.at(mesh++);
+                const auto  expected = built.bOutlineShell ? 0 : triangles.corners.size();
+
+                Require(index == built.firstIndex && expected == built.indexCount, "only shells lose their triangles");
+
+                for (std::size_t i = 0; i < expected; ++i, ++index)
+                {
+                    const auto& position = model.vertices.at(model.indices.at(index)).position;
+                    const auto& corner   = triangles.corners[i];
+                    Require(corner.x == position.x && corner.y == position.y && corner.z == position.z, "the other meshes keep their own triangles");
+                }
+
+                shells += built.bOutlineShell;
+            }
+        }
+    }
+
+    Require(mesh == model.meshes.size() && index == model.indices.size(), "no mesh or triangle is added");
+
+    return shells;
+}
+
+static void TestMDLOutlineShells()
+{
+    const auto shell    = TestMDLCube(TestShellExtent, true);
+    const auto geometry = MakeTestShellGeometry(shell);
+    const auto file     = MakeTestMDLGeometry(geometry);
+
+    MDLModel model;
+    Require(ErrorCode::None == BuildMDLModel(TestMDLAsset(file), model), "build the model with a shell");
+    Require(3 == model.meshes.size() && model.meshes[TestShellMesh].bOutlineShell && 0 == model.meshes[TestShellMesh].indexCount, "the shell keeps its mesh without triangles");
+    Require(1 == model.meshes[TestShellMesh].skinref, "the shell keeps its skin reference");
+    Require(2 * TestCubeIndices == model.indices.size() && TestCubeIndices == model.meshes[2].firstIndex && TestCubeIndices == model.meshes[2].indexCount, "the other meshes stay contiguous");
+    Require(TestShellBodyExtent / 2 == std::abs(model.vertices[model.indices[model.meshes[2].firstIndex]].position.x), "the mesh after the shell keeps its own triangles");
+
+    Require(1 == CountOutlineShells(geometry), "a shell between other meshes");
+
+    //Shells first, last and in a row, and meshes that are empty in the file, which are no shells.
+    auto                mixed      = geometry;
+    const TestMDLMeshes shellFirst = {{shell, 1}, {shell, 1}, {{}, 1}, {TestMDLCube(TestShellBodyExtent, false), 0}, {{}, 0}, {shell, 1}};
+    mixed.bodyParts                = {{shellFirst}, {{{shell, 1}}}, {{{TestMDLCube(TestShellBodyExtent / 2, false), 0}}}};
+    Require(4 == CountOutlineShells(mixed), "shells and empty meshes side by side");
+
+    //A shell in a bodypart of its own, shown with the body.
+    auto apart      = geometry;
+    apart.bodyParts = {{{{TestMDLCube(TestShellBodyExtent, false), 0}}}, {{{shell, 1}}}};
+    Require(1 == CountOutlineShells(apart), "a shell in another bodypart");
+
+    //Submodels of one bodypart are never drawn together.
+    auto variants      = geometry;
+    variants.bodyParts = {{{{TestMDLCube(TestShellBodyExtent, false), 0}}, {{shell, 1}}}};
+    Require(0 == CountOutlineShells(variants), "a variant does not wrap another");
+
+    //Another bodypart that does not always show the body: with a blank variant, or half of the body in each.
+    auto optional      = apart;
+    optional.bodyParts = {{{{TestMDLCube(TestShellBodyExtent, false), 0}}, {}}, {{{shell, 1}}}};
+    Require(0 == CountOutlineShells(optional), "a body that a variant leaves out");
+
+    const auto body    = TestMDLCube(TestShellBodyExtent, false);
+    const auto half    = body.begin() + body.size() / 2;
+    optional.bodyParts = {{{{std::vector<Vector3>(body.begin(), half), 0}}, {{std::vector<Vector3>(half, body.end()), 0}}}, {{{shell, 1}}}};
+    Require(0 == CountOutlineShells(optional), "variants that wrap only together");
+
+    //A flat mesh in front of an opposite one encloses nothing, whatever its rounding errors: a slanted square at
+    //several heights, both ways around.
+    constexpr std::uint32_t Heights    = 16;
+    constexpr float         HeightStep = 0.37f;
+    constexpr float         Gap        = 0.01f;
+
+    for (std::uint32_t i = 0; i < Heights; ++i)
+    {
+        const float height = HeightStep * static_cast<float>(i);
+        const auto  Corner = [height](float x, float y, float gap) {
+            return Vector3{x, y, height + x * 0.7f + y * 0.3f + gap};
+        };
+        const std::vector<Vector3> front = {Corner(0, 0, 0), Corner(0, 1, 0), Corner(1, 0, 0), Corner(1, 0, 0), Corner(0, 1, 0), Corner(1, 1, 0)};
+        const std::vector<Vector3> back  = {Corner(0, 0, Gap), Corner(1, 0, Gap), Corner(0, 1, Gap), Corner(1, 0, Gap), Corner(1, 1, Gap), Corner(0, 1, Gap)};
+
+        auto flat      = geometry;
+        flat.bodyParts = {{{{front, 0}, {back, 1}}}, {{{back, 0}, {front, 1}}}};
+        Require(0 == CountOutlineShells(flat), "a flat mesh");
+    }
+
+    //A room whose walls have a small detail in front of the center of each triangle.
+    TestMDLTriangles details;
+    for (std::size_t i = 0; i < shell.size(); i += 3)
+    {
+        constexpr float DetailScale = 0.1f;
+        constexpr float DetailDepth = 0.99f;
+
+        const Vector3 center{(shell[i].x + shell[i + 1].x + shell[i + 2].x) / 3, (shell[i].y + shell[i + 1].y + shell[i + 2].y) / 3, (shell[i].z + shell[i + 1].z + shell[i + 2].z) / 3};
+
+        //Turned around, to face the wall.
+        for (const auto corner : {shell[i], shell[i + 2], shell[i + 1]})
+        {
+            const auto Shrink = [&](float middle, float value) {
+                return (middle + (value - middle) * DetailScale) * DetailDepth;
+            };
+            details.corners.push_back({Shrink(center.x, corner.x), Shrink(center.y, corner.y), Shrink(center.z, corner.z)});
+        }
+    }
+    auto room      = geometry;
+    room.bodyParts = {{{details, {shell, 1}}}};
+    Require(0 == CountOutlineShells(room), "a room with small details");
+
+    Require(0 == CountOutlineShells(MakeTestShellGeometry(TestMDLCube(TestShellExtent, false))), "faces that point outwards");
+    Require(0 == CountOutlineShells(MakeTestShellGeometry(TestMDLCube(TestShellBodyExtent, true))), "the back sides of the body itself");
+    Require(0 == CountOutlineShells(MakeTestShellGeometry(TestMDLCube(TestShellBodyExtent * 0.99f, true))), "a lining inside the body");
+    Require(0 == CountOutlineShells(MakeTestShellGeometry(TestMDLCube(TestShellBodyExtent * 2, true))), "a room far around the body");
+
+    //A shell with a face more, not around anything: a seventh of its area.
+    auto       extended = shell;
+    const auto face     = std::vector<Vector3>(shell.begin(), shell.begin() + 6);
+    for (auto corner : face)
+    {
+        corner.x *= 3;
+        extended.push_back(corner);
+    }
+    Require(0 == CountOutlineShells(MakeTestShellGeometry(extended)), "a mesh that wraps others with only part of its area");
+
+    auto textured                  = geometry;
+    textured.textures[1].bOneColor = false;
+    Require(0 == CountOutlineShells(textured), "a texture of several colors");
+
+    for (const auto flag : {MDLTextureAlpha, MDLTextureAdditive, MDLTextureMasked, MDLTextureDoubleFace})
+    {
+        auto blended              = geometry;
+        blended.textures[1].flags = flag;
+        Require(0 == CountOutlineShells(blended), "a texture that is not opaque or shows back faces");
+    }
+
+    //Every skin family has to draw one color.
+    auto families         = geometry;
+    families.skinFamilies = {{0, 1}, {0, 0}};
+    Require(0 == CountOutlineShells(families), "a skin family of several colors");
+    families.skinFamilies = {{0, 1}, {0, 1}};
+    Require(1 == CountOutlineShells(families), "one color in every skin family");
+
+    //A header without skin references can store any family count.
+    auto noSkins = file;
+    PatchUInt32(noSkins, TestMDLSkinRefCountOffset, 0);
+    PatchUInt32(noSkins, TestMDLSkinFamilyCountOffset, std::numeric_limits<std::int32_t>::max());
+    Require(ErrorCode::None == BuildMDLModel(TestMDLAsset(noSkins), model) && 3 * TestCubeIndices == model.indices.size(), "a model without skin references keeps its meshes");
+}
+
 static void TestStudioRenderAsset()
 {
     constexpr AssetId Diffuse     = 11;
@@ -2416,6 +2597,7 @@ int main()
     TestBSPFaceFrames();
     TestBSPWaterSubdivision();
     TestMDLBuild();
+    TestMDLOutlineShells();
     TestStudioRenderAsset();
     TestMDLTextureResolve();
     TestMDLPackedTextureNames();

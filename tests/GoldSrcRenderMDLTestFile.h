@@ -5,6 +5,8 @@
 
 #include <array>
 #include <cstdint>
+#include <iterator>
+#include <utility>
 #include <vector>
 
 //A small studio model (MDL version 10) for tests:
@@ -379,6 +381,231 @@ inline std::vector<std::uint8_t> MakeTestMDLSkeleton(const std::vector<TestMDLBo
     }
 
     return std::move(writer.Bytes());
+}
+
+//A mesh of a geometry test file: the corners of its triangles, three each, clockwise seen from the side GoldSrc draws.
+struct TestMDLTriangles
+{
+    std::vector<Vector3> corners;
+    std::int32_t         skinref{};
+};
+
+using TestMDLMeshes    = std::vector<TestMDLTriangles>;
+using TestMDLSubmodels = std::vector<TestMDLMeshes>;
+
+//A texture of a geometry test file: every pixel black, or pixel i the gray i.
+struct TestMDLGrayTexture
+{
+    const char*   szName{};
+    std::uint32_t flags{};
+    bool          bOneColor{};
+};
+
+//Bodyparts of submodels of meshes, and skin families of a texture per skin reference.
+struct TestMDLGeometry
+{
+    std::vector<TestMDLSubmodels>          bodyParts;
+    std::vector<TestMDLGrayTexture>        textures;
+    std::vector<std::vector<std::int16_t>> skinFamilies;
+};
+
+//A studio model of geometry with one bone at the origin. Each corner has a vertex of its own; the normals point up.
+inline std::vector<std::uint8_t> MakeTestMDLGeometry(const TestMDLGeometry& geometry)
+{
+    constexpr std::int16_t  TriangleCorners   = 3;
+    constexpr std::uint32_t TriangleBytes     = TestMDLCommandCountBytes + TriangleCorners * TestMDLCommandPointBytes;
+    constexpr std::uint32_t PixelCount        = TestMDLTextureSize * TestMDLTextureSize;
+    constexpr std::uint32_t PaletteColors     = TestMDLPaletteBytes / 3;
+    constexpr std::uint32_t BoneCount         = 1;
+    constexpr std::uint32_t SubmodelTypeBytes = 8; //type and bounding radius
+
+    std::vector<const TestMDLMeshes*> submodels;
+    std::uint32_t                     meshCount = 0;
+
+    for (const auto& bodyPart : geometry.bodyParts)
+    {
+        for (const auto& submodel : bodyPart)
+        {
+            submodels.push_back(&submodel);
+            meshCount += static_cast<std::uint32_t>(submodel.size());
+        }
+    }
+
+    const auto bones          = MDLHeaderBytes;
+    const auto bodyParts      = bones + BoneCount * TestMDLBoneBytes;
+    const auto submodelTable  = bodyParts + static_cast<std::uint32_t>(geometry.bodyParts.size()) * TestMDLBodyPartBytes;
+    const auto meshTable      = submodelTable + static_cast<std::uint32_t>(submodels.size()) * TestMDLSubmodelBytes;
+    const auto submodelTables = meshTable + meshCount * TestMDLMeshBytes;
+
+    CBSPWriter writer;
+    const auto PadTo = [&writer](std::size_t size) {
+        while (writer.Bytes().size() < size) writer.UInt8(0);
+    };
+    const auto Offset = [&writer] {
+        return static_cast<std::uint32_t>(writer.Bytes().size());
+    };
+
+    writer.UInt32(MDLIdentifier);
+    writer.UInt32(MDLVersion);
+    PadTo(bones);
+    writer.Name("root", TestMDLBoneNameBytes);
+    writer.Int32(-1);
+    PadTo(bodyParts);
+
+    std::uint32_t firstSubmodel = 0;
+
+    for (const auto& bodyPart : geometry.bodyParts)
+    {
+        writer.Name("part", TestMDLNameBytes);
+        writer.UInt32(static_cast<std::uint32_t>(bodyPart.size()));
+        writer.Int32(1);
+        writer.UInt32(submodelTable + firstSubmodel * TestMDLSubmodelBytes);
+        firstSubmodel += static_cast<std::uint32_t>(bodyPart.size());
+    }
+
+    //The records of the submodels and meshes are patched as their tables are written.
+    PadTo(submodelTables);
+
+    std::uint32_t mesh = 0;
+
+    for (std::size_t i = 0; i < submodels.size(); ++i)
+    {
+        std::vector<Vector3> vertices;
+
+        for (const auto& triangles : *submodels[i])
+            vertices.insert(vertices.end(), triangles.corners.begin(), triangles.corners.end());
+
+        const auto vertexCount = static_cast<std::uint32_t>(vertices.size());
+
+        const auto positions = Offset();
+        for (const auto& vertex : vertices)
+            writer.Vector(vertex);
+
+        const auto normals = Offset();
+        for (std::uint32_t j = 0; j < vertexCount; ++j)
+            writer.Vector(0, 0, 1);
+
+        //Every vertex and normal belongs to bone 0.
+        const auto vertexBones = Offset();
+        PadTo(vertexBones + vertexCount);
+
+        const std::uint32_t record[] = {static_cast<std::uint32_t>(submodels[i]->size()), meshTable + mesh * TestMDLMeshBytes, vertexCount, vertexBones, positions, vertexCount, vertexBones, normals};
+        const auto          fields   = submodelTable + static_cast<std::uint32_t>(i) * TestMDLSubmodelBytes + TestMDLNameBytes + SubmodelTypeBytes;
+
+        for (std::uint32_t j = 0; j < std::size(record); ++j)
+            PatchUInt32(writer.Bytes(), fields + j * sizeof(std::uint32_t), record[j]);
+
+        std::int16_t vertex = 0;
+
+        for (const auto& triangles : *submodels[i])
+        {
+            const auto meshRecord = meshTable + mesh++ * TestMDLMeshBytes;
+            PatchUInt32(writer.Bytes(), meshRecord + TestMDLMeshCommandsOffset, Offset());
+            PatchUInt32(writer.Bytes(), meshRecord + TestMDLMeshSkinRefOffset, static_cast<std::uint32_t>(triangles.skinref));
+
+            const auto end = Offset() + triangles.corners.size() / TriangleCorners * TriangleBytes;
+
+            while (Offset() < end)
+            {
+                writer.Int16(TriangleCorners);
+
+                for (std::int16_t j = 0; j < TriangleCorners; ++j, ++vertex)
+                {
+                    writer.Int16(vertex);
+                    writer.Int16(vertex);
+                    writer.Int16(j);
+                    writer.Int16(j);
+                }
+            }
+
+            writer.Int16(0);
+        }
+    }
+
+    const auto textureCount = static_cast<std::uint32_t>(geometry.textures.size());
+    const auto familyCount  = static_cast<std::uint32_t>(geometry.skinFamilies.size());
+    const auto skinRefCount = familyCount ? static_cast<std::uint32_t>(geometry.skinFamilies.front().size()) : 0;
+    const auto textures     = Offset();
+    const auto skins        = textures + textureCount * TestMDLTextureBytes;
+    const auto textureData  = skins + familyCount * skinRefCount * static_cast<std::uint32_t>(sizeof(std::int16_t));
+
+    for (std::uint32_t i = 0; i < textureCount; ++i)
+    {
+        writer.Name(geometry.textures[i].szName, TestMDLNameBytes);
+        writer.UInt32(geometry.textures[i].flags);
+        writer.UInt32(TestMDLTextureSize);
+        writer.UInt32(TestMDLTextureSize);
+        writer.UInt32(textureData + i * (PixelCount + TestMDLPaletteBytes));
+    }
+
+    for (const auto& family : geometry.skinFamilies)
+    {
+        for (const auto texture : family)
+            writer.Int16(texture);
+    }
+
+    for (const auto& texture : geometry.textures)
+    {
+        for (std::uint32_t i = 0; i < PixelCount; ++i)
+            writer.UInt8(static_cast<std::uint8_t>(texture.bOneColor ? 0 : i));
+
+        for (std::uint32_t i = 0; i < PaletteColors; ++i)
+        {
+            for (std::uint32_t channel = 0; channel < TestMDLPaletteBytes / PaletteColors; ++channel)
+                writer.UInt8(static_cast<std::uint8_t>(i));
+        }
+    }
+
+    auto& bytes = writer.Bytes();
+    PatchUInt32(bytes, 2 * sizeof(std::uint32_t) + TestMDLNameBytes, Offset());
+    PatchUInt32(bytes, TestMDLBoneCountOffset, BoneCount);
+    PatchUInt32(bytes, TestMDLBoneIndexOffset, bones);
+    PatchUInt32(bytes, TestMDLTextureCountOffset, textureCount);
+    PatchUInt32(bytes, TestMDLTextureIndexOffset, textures);
+    PatchUInt32(bytes, TestMDLTextureDataIndexOffset, textureData);
+    PatchUInt32(bytes, TestMDLSkinRefCountOffset, skinRefCount);
+    PatchUInt32(bytes, TestMDLSkinFamilyCountOffset, familyCount);
+    PatchUInt32(bytes, TestMDLSkinIndexOffset, skins);
+    PatchUInt32(bytes, TestMDLBodyPartCountOffset, static_cast<std::uint32_t>(geometry.bodyParts.size()));
+    PatchUInt32(bytes, TestMDLBodyPartIndexOffset, bodyParts);
+
+    return std::move(bytes);
+}
+
+constexpr std::uint32_t TestMDLAxes = 3;
+
+//A cube around the origin, of half extent extent, whose drawn sides point outwards, or inwards when bInwards.
+inline std::vector<Vector3> TestMDLCube(float extent, bool bInwards)
+{
+    std::vector<Vector3> corners;
+
+    for (std::uint32_t axis = 0; axis < TestMDLAxes; ++axis)
+    {
+        for (const float side : {-extent, extent})
+        {
+            const auto Corner = [&](float u, float v) {
+                float values[TestMDLAxes]{};
+                values[axis]                     = side;
+                values[(axis + 1) % TestMDLAxes] = u * extent;
+                values[(axis + 2) % TestMDLAxes] = v * extent;
+
+                return Vector3{values[0], values[1], values[2]};
+            };
+
+            //Seen from the positive side of the axis, u to v turns counterclockwise.
+            const Vector3 quad[]            = {Corner(-1, -1), Corner(1, -1), Corner(1, 1), Corner(-1, 1)};
+            const bool    bCounterclockwise = (side > 0) == bInwards;
+
+            for (const auto [b, c] : {std::pair(1, 2), std::pair(2, 3)})
+            {
+                corners.push_back(quad[0]);
+                corners.push_back(quad[bCounterclockwise ? b : c]);
+                corners.push_back(quad[bCounterclockwise ? c : b]);
+            }
+        }
+    }
+
+    return corners;
 }
 
 inline MDLAssetView TestMDLAsset(const std::vector<std::uint8_t>& file)
