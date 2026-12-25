@@ -65,12 +65,14 @@ constexpr std::uint32_t MDLPaletteBytes      = MDLPaletteColors * MDLPaletteColo
 
 //A mesh of a submodel: indexCount indices of MDLModel::indices from firstIndex, three per triangle, and its texture
 //reference into a skin family (see ResolveMDLTexture). The meshes of a submodel are those of its file record, in file
-//order and none left out, so a mesh's index in its submodel is its index in the file.
+//order and none left out, so a mesh's index in its submodel is its index in the file. An outline shell (see BuildMDLModel)
+//has bOutlineShell set and no triangles.
 struct MDLMesh
 {
     std::uint32_t firstIndex{};
     std::uint32_t indexCount{};
     std::int32_t  skinref{};
+    bool          bOutlineShell{};
 };
 
 //The meshes of one submodel: a range of MDLModel::meshes.
@@ -252,7 +254,11 @@ MDLRecordingMetadata GetStudioRecordingMetadata(const MDLModel& model);
 //Same selection checks as ValidateMDLSubmodelReference without requiring the original files.
 ErrorCode ValidateStudioSubmodelReference(const MDLRecordingMetadata& metadata, std::uint32_t bodyPart, std::uint32_t subModel, std::uint32_t boneCount, const TextureBinding* pTextureOverrides, std::uint32_t textureOverrideCount);
 
-//Builds every submodel of an MDL asset; the asset is fully validated first.
+//Builds every submodel of an MDL asset; the asset is fully validated first. The triangles of outline shells are left out:
+//copies of other meshes, pushed out and turned inside out, that some models draw an outline with. They keep all light
+//from the mesh they wrap in a path tracer, and double the outline a renderer draws itself. A shell is a mesh of one
+//opaque color in every skin family whose faces point inwards and lie closely outside of other meshes. A model without a
+//default pose (see BuildMDLSkeleton) keeps all its triangles.
 ErrorCode BuildMDLModel(const MDLAssetView& asset, MDLModel& model);
 
 //Builds the model and copies its static bindings, materials and shading. Same acceptance as BuildMDLModel.

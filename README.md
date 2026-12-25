@@ -45,6 +45,9 @@ Other producers can populate the same asset after validating their input. The fo
 - Keep triangle indices in GoldSrc order (alternate strip winding, fixed fan center). Keep every body part,
   submodel and mesh in source order, including blank variants. A submodel index is local to its body part.
   For a packed body value use `(body / base) % submodelCount` only with a valid divisor and count.
+- `BuildMDLModel` leaves out the triangles of outline shells, copies of other meshes pushed out and turned inside out
+  that some models draw an outline with, and marks their meshes with `bOutlineShell`. The mesh keeps its place in its
+  submodel.
 - `ResolveMDLTexture` maps a mesh's `skinref` through the selected skin family, falling back to family zero.
   Skip a mesh when it returns `-1`. Keep UVs in texels until the selected texture size is known. Preserve
   texture names for packed images and player color remapping.

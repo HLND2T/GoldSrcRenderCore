@@ -1,6 +1,6 @@
 #include "GoldSrcRenderMDLVertexFrames.h"
 #include "GoldSrcRenderAssetUtil.h"
-#include "GoldSrcRenderMatrixUtil.h"
+#include "GoldSrcRenderVectorUtil.h"
 
 #include <algorithm>
 #include <array>
@@ -25,11 +25,6 @@ constexpr float SmoothCutoff = 0.5f;
 //Shorter normals and projected tangents have no direction.
 constexpr float MinDirection = 1e-6f;
 
-static Vector3 Difference(const Vector3& a, const Vector3& b)
-{
-    return {a.x - b.x, a.y - b.y, a.z - b.z};
-}
-
 static void Add(Vector3& sum, const Vector3& v)
 {
     sum.x += v.x;
@@ -47,21 +42,6 @@ static Vector3 Divide(const Vector3& v, float divisor)
     return {v.x / divisor, v.y / divisor, v.z / divisor};
 }
 
-static float Dot(const Vector3& a, const Vector3& b)
-{
-    return a.x * b.x + a.y * b.y + a.z * b.z;
-}
-
-static Vector3 Cross(const Vector3& a, const Vector3& b)
-{
-    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
-}
-
-static float Length(const Vector3& v)
-{
-    return std::sqrt(Dot(v, v));
-}
-
 static bool IsFinite(const Vector3& v)
 {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
@@ -75,18 +55,6 @@ static Vector3 UnitVector(const Vector3& v)
 
     const auto scaled = Divide(v, scale);
     return Divide(scaled, Length(scaled));
-}
-
-static Vector3 Transform(const Matrix4& matrix, const Vector3& v, double w)
-{
-    const auto Row = [&](std::uint32_t row) {
-        double sum = w * MatrixElement(matrix, row, MDLMatrixTranslationColumn);
-        sum += double(MatrixElement(matrix, row, 0)) * v.x;
-        sum += double(MatrixElement(matrix, row, 1)) * v.y;
-        sum += double(MatrixElement(matrix, row, 2)) * v.z;
-        return static_cast<float>(sum);
-    };
-    return {Row(0), Row(1), Row(2)};
 }
 
 Vector3 MDLDirectionInBone(const MDLBone& bone, const Vector3& direction)
