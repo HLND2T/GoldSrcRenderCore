@@ -1335,7 +1335,7 @@ static void TestMDLOutlineShells()
         //Turned around, to face the wall.
         for (const auto corner : {shell[i], shell[i + 2], shell[i + 1]})
         {
-            const auto Shrink = [](float middle, float value) {
+            const auto Shrink = [&](float middle, float value) {
                 return (middle + (value - middle) * DetailScale) * DetailDepth;
             };
             details.corners.push_back({Shrink(center.x, corner.x), Shrink(center.y, corner.y), Shrink(center.z, corner.z)});
