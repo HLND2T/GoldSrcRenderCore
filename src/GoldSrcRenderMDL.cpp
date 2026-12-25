@@ -744,14 +744,14 @@ static void BuildMDLTextureHeader(const std::uint8_t* pHeader, MDLModel& model)
 }
 
 //Whether texture texture of a validated texture header can be that of an outline shell: all its pixels have one color,
-//and it is drawn opaque.
+//drawn opaque and culling back faces, by the flags of the file.
 static bool IsMDLOutlineTexture(const std::uint8_t* pHeader, std::uint32_t texture)
 {
     const auto textures = static_cast<std::size_t>(ReadInt32(pHeader, MDLTextureIndexOffset));
     const auto record   = textures + std::size_t(texture) * MDLTextureBytes;
     const auto flags    = ReadUInt32(pHeader, record + MDLTextureFlagsOffset);
 
-    if (flags & (MDLTextureAlpha | MDLTextureAdditive | MDLTextureMasked))
+    if (flags & (MDLTextureAlpha | MDLTextureAdditive | MDLTextureMasked | MDLTextureDoubleFace))
         return false;
 
     const auto pPixels    = pHeader + ReadInt32(pHeader, record + MDLTextureIndexFieldOffset);

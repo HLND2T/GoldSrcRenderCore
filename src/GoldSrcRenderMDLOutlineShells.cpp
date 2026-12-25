@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <tuple>
 
@@ -15,10 +16,16 @@ constexpr std::size_t TriangleSize = 3;
 //How far a shell's faces are from those they copy at most, center to center, as a share of the diagonal of the model's
 //bounds.
 constexpr float MaxShellDistance = 0.02f;
-//The share of a shell's area that must lie outside of other meshes.
+//The share of a shell's area that must be in triangles that copy those of other meshes.
 constexpr double MinShellCoverage = 0.95;
 //The faces of a shell point against those they copy: the largest cosine between their normals.
 constexpr float MaxShellFaceCosine = -0.7f;
+//A shell copies its triangles, so the one behind a face has at least this share of its area. This keeps details in front
+//of a wall from standing for the wall.
+constexpr float MinCopiedAreaShare = 0.25f;
+//The volume a shell encloses at least, as a share of its area to the power of 1.5 (a sphere has 0.094). Less is a flat
+//mesh, whose volume only has the sign of its rounding errors.
+constexpr double MinShellVolume = 1e-3;
 //A face in the plane of the opposite one, by this share of the diagonal, is its back side instead of a shell's.
 constexpr float MinShellOffset = 1e-5f;
 
@@ -55,11 +62,6 @@ struct Bounds
 
         mins = {std::min(mins.x, point.x), std::min(mins.y, point.y), std::min(mins.z, point.z)};
         maxs = {std::max(maxs.x, point.x), std::max(maxs.y, point.y), std::max(maxs.z, point.z)};
-    }
-
-    Vector3 Center() const
-    {
-        return {(mins.x + maxs.x) / 2, (mins.y + maxs.y) / 2, (mins.z + maxs.z) / 2};
     }
 };
 
@@ -120,113 +122,56 @@ static ShellGeometry MakeShellGeometry(const MDLModel& model, const MDLSkeleton&
 //Whether every skin family that draws a texture for skinref draws one of outlineTextures, and at least one does.
 static bool DrawsOnlyOutlineTextures(const MDLModel& model, std::int32_t skinref, const std::vector<bool>& outlineTextures)
 {
-    bool bDrawn = false;
+    //None does without a texture. A header without skin references has no table, whatever family count it stores.
+    if (FindMDLDrawnTexture(model, skinref) < 0)
+        return false;
 
-    for (std::uint32_t skin = 0; skin < std::max(model.skinFamilyCount, 1u); ++skin)
+    for (std::uint32_t skin = 0; skin < model.skinFamilyCount; ++skin)
     {
         const auto texture = ResolveMDLTexture(model, skin, skinref);
 
-        if (texture >= 0)
-        {
-            if (!outlineTextures[static_cast<std::size_t>(texture)])
-                return false;
-
-            bDrawn = true;
-        }
+        if (texture >= 0 && !outlineTextures[static_cast<std::size_t>(texture)])
+            return false;
     }
 
-    return bDrawn;
+    return true;
 }
 
-//Whether the volume the triangles enclose is negative. It is taken from the center of their bounds, as the volume of an
-//open mesh depends on the origin.
+//Whether the triangles enclose a negative volume. It is taken from their centroid, as the volume of an open mesh depends
+//on the origin: that of a flat mesh is then zero.
 static bool PointsInwards(const std::vector<ShellTriangle>& triangles)
 {
-    Bounds bounds;
+    double x    = 0;
+    double y    = 0;
+    double z    = 0;
+    double area = 0;
 
     for (const auto& triangle : triangles)
     {
-        for (const auto& corner : triangle.corners)
-            bounds.Add(corner);
+        x += double(triangle.center.x) * triangle.area;
+        y += double(triangle.center.y) * triangle.area;
+        z += double(triangle.center.z) * triangle.area;
+        area += triangle.area;
     }
 
-    const auto origin = bounds.Center();
-    double     volume = 0;
+    constexpr double ConeVolumeDivisor = 3;
+
+    const Vector3 centroid{static_cast<float>(x / area), static_cast<float>(y / area), static_cast<float>(z / area)};
+    double        volume = 0;
 
     for (const auto& triangle : triangles)
-        volume += double(Dot(Difference(triangle.center, origin), triangle.normal)) * triangle.area;
+        volume += double(Dot(Difference(triangle.center, centroid), triangle.normal)) * triangle.area / ConeVolumeDivisor;
 
-    return volume < 0;
+    return volume < -MinShellVolume * area * std::sqrt(area);
 }
 
-//Finds triangles by their centers: a grid of cells as wide as the search radius.
-class CShellTriangleGrid
-{
-public:
-    explicit CShellTriangleGrid(float radius) :
-        m_Radius(radius) {}
-
-    void Add(const ShellTriangle& triangle)
-    {
-        m_Cells[CellOf(triangle.center)].push_back(&triangle);
-    }
-
-    //Whether a triangle within the radius of face points against it and has it on its outside, by at least minOffset.
-    bool HasTriangleBehind(const ShellTriangle& face, float minOffset) const
-    {
-        const auto [x, y, z] = CellOf(face.center);
-
-        for (auto i = x - 1; i <= x + 1; ++i)
-        {
-            for (auto j = y - 1; j <= y + 1; ++j)
-            {
-                for (auto k = z - 1; k <= z + 1; ++k)
-                {
-                    const auto cell = m_Cells.find({i, j, k});
-
-                    if (cell != m_Cells.end() && HasTriangleBehind(cell->second, face, minOffset))
-                        return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-private:
-    using Cell = std::tuple<std::int64_t, std::int64_t, std::int64_t>;
-
-    Cell CellOf(const Vector3& point) const
-    {
-        const auto Quantize = [this](float value) {
-            return static_cast<std::int64_t>(std::floor(value / m_Radius));
-        };
-
-        return {Quantize(point.x), Quantize(point.y), Quantize(point.z)};
-    }
-
-    bool HasTriangleBehind(const std::vector<const ShellTriangle*>& triangles, const ShellTriangle& face, float minOffset) const
-    {
-        return std::any_of(triangles.begin(), triangles.end(), [&](const ShellTriangle* pTriangle) {
-            const auto offset = Difference(face.center, pTriangle->center);
-
-            const bool bNear     = Length(offset) <= m_Radius;
-            const bool bOpposite = Dot(face.normal, pTriangle->normal) <= MaxShellFaceCosine;
-            const bool bOutside  = Dot(offset, pTriangle->normal) >= minOffset;
-
-            return bNear && bOpposite && bOutside;
-        });
-    }
-
-    float                                             m_Radius;
-    std::map<Cell, std::vector<const ShellTriangle*>> m_Cells;
-};
-
-//The submodel and bodypart of a mesh, by index in the model.
+//Where a mesh belongs: its submodel and bodypart, by index in the model, and whether the bodypart has only that
+//submodel, so that every body value shows it.
 struct MeshOwner
 {
     std::size_t submodel{};
     std::size_t bodyPart{};
+    bool        bAlwaysShown{};
 };
 
 static std::vector<MeshOwner> FindMeshOwners(const MDLModel& model)
@@ -242,43 +187,142 @@ static std::vector<MeshOwner> FindMeshOwners(const MDLModel& model)
             const auto& submodel = model.submodels[i];
 
             for (auto mesh = submodel.firstMesh; mesh < submodel.firstMesh + submodel.meshCount; ++mesh)
-                owners[mesh] = {i, part};
+                owners[mesh] = {i, part, bodyPart.submodelCount == 1};
         }
     }
 
     return owners;
 }
 
-//Whether nearly all of the area of mesh lies closely outside of other meshes that can be drawn with it.
-static bool WrapsOtherMeshes(std::size_t mesh, const ShellGeometry& geometry, const std::vector<MeshOwner>& owners)
+//Finds the triangles of a model by their centers: a grid of cells as wide as the search radius. geometry and owners
+//must outlive it.
+class CShellTriangleGrid
 {
-    CShellTriangleGrid grid(geometry.diagonal * MaxShellDistance);
-
-    for (std::size_t other = 0; other < geometry.meshes.size(); ++other)
+public:
+    CShellTriangleGrid(const ShellGeometry& geometry, const std::vector<MeshOwner>& owners) :
+        m_Owners(owners), m_Radius(geometry.diagonal * MaxShellDistance), m_MinOffset(geometry.diagonal * MinShellOffset)
     {
-        const bool bSameBodyPart = owners[other].bodyPart == owners[mesh].bodyPart;
-        const bool bSameSubmodel = owners[other].submodel == owners[mesh].submodel;
-        const bool bShownWith    = !bSameBodyPart || bSameSubmodel;
-
-        if (other != mesh && bShownWith)
+        for (std::size_t mesh = 0; mesh < geometry.meshes.size(); ++mesh)
         {
-            for (const auto& triangle : geometry.meshes[other])
-                grid.Add(triangle);
+            for (const auto& triangle : geometry.meshes[mesh])
+                m_Cells[CellOf(triangle.center)].push_back({&triangle, mesh});
         }
     }
 
-    double area    = 0;
-    double covered = 0;
+    //Whether face, of mesh, lies closely outside of a triangle that it can copy (see IsCopiedBy), of another mesh that
+    //is shown whenever mesh is.
+    bool HasCopiedTriangle(const ShellTriangle& face, std::size_t mesh) const
+    {
+        const auto [x, y, z] = CellOf(face.center);
+
+        for (auto i = x - 1; i <= x + 1; ++i)
+        {
+            for (auto j = y - 1; j <= y + 1; ++j)
+            {
+                for (auto k = z - 1; k <= z + 1; ++k)
+                {
+                    const auto cell = m_Cells.find({i, j, k});
+
+                    if (cell != m_Cells.end() && HasCopiedTriangle(cell->second, face, mesh))
+                        return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+private:
+    using Cell = std::tuple<std::int64_t, std::int64_t, std::int64_t>;
+
+    struct Entry
+    {
+        const ShellTriangle* pTriangle{};
+        std::size_t          mesh{};
+    };
+
+    Cell CellOf(const Vector3& point) const
+    {
+        const auto Quantize = [this](float value) {
+            return static_cast<std::int64_t>(std::floor(value / m_Radius));
+        };
+
+        return {Quantize(point.x), Quantize(point.y), Quantize(point.z)};
+    }
+
+    //Whether other is another mesh that every body value showing mesh shows.
+    bool IsShownWith(std::size_t other, std::size_t mesh) const
+    {
+        const bool bSameSubmodel = m_Owners[other].submodel == m_Owners[mesh].submodel;
+
+        return other != mesh && (bSameSubmodel || m_Owners[other].bAlwaysShown);
+    }
+
+    bool IsCopiedBy(const ShellTriangle& triangle, const ShellTriangle& face) const
+    {
+        const auto offset = Difference(face.center, triangle.center);
+
+        const bool bNear     = Length(offset) <= m_Radius;
+        const bool bOpposite = Dot(face.normal, triangle.normal) <= MaxShellFaceCosine;
+        const bool bOutside  = Dot(offset, triangle.normal) >= m_MinOffset;
+        const bool bSized    = triangle.area >= face.area * MinCopiedAreaShare;
+
+        return bNear && bOpposite && bOutside && bSized;
+    }
+
+    bool HasCopiedTriangle(const std::vector<Entry>& entries, const ShellTriangle& face, std::size_t mesh) const
+    {
+        return std::any_of(entries.begin(), entries.end(), [&](const Entry& entry) {
+            return IsShownWith(entry.mesh, mesh) && IsCopiedBy(*entry.pTriangle, face);
+        });
+    }
+
+    const std::vector<MeshOwner>&      m_Owners;
+    float                              m_Radius;
+    float                              m_MinOffset;
+    std::map<Cell, std::vector<Entry>> m_Cells;
+};
+
+//Whether nearly all of the area of mesh is in triangles that copy those of other meshes.
+static bool CopiesOtherMeshes(std::size_t mesh, const ShellGeometry& geometry, const CShellTriangleGrid& grid)
+{
+    double area   = 0;
+    double copied = 0;
 
     for (const auto& triangle : geometry.meshes[mesh])
     {
         area += triangle.area;
 
-        if (grid.HasTriangleBehind(triangle, geometry.diagonal * MinShellOffset))
-            covered += triangle.area;
+        if (grid.HasCopiedTriangle(triangle, mesh))
+            copied += triangle.area;
     }
 
-    return covered >= area * MinShellCoverage;
+    return copied >= area * MinShellCoverage;
+}
+
+//The meshes of candidates that point inwards and copy other meshes. The grid is built once, and only when
+//a mesh points inwards.
+static std::vector<std::uint32_t> SelectOutlineShells(const MDLModel& model, const ShellGeometry& geometry, const std::vector<std::uint32_t>& candidates)
+{
+    std::vector<std::uint32_t> inward;
+
+    std::copy_if(candidates.begin(), candidates.end(), std::back_inserter(inward), [&](std::uint32_t mesh) {
+        return !geometry.meshes[mesh].empty() && PointsInwards(geometry.meshes[mesh]);
+    });
+
+    std::vector<std::uint32_t> shells;
+
+    if (!inward.empty())
+    {
+        const auto               owners = FindMeshOwners(model);
+        const CShellTriangleGrid grid(geometry, owners);
+
+        std::copy_if(inward.begin(), inward.end(), std::back_inserter(shells), [&](std::uint32_t mesh) {
+            return CopiesOtherMeshes(mesh, geometry, grid);
+        });
+    }
+
+    return shells;
 }
 
 std::vector<std::uint32_t> FindMDLOutlineShells(const MDLModel& model, const MDLSkeleton& skeleton, const std::vector<bool>& outlineTextures)
@@ -298,18 +342,10 @@ std::vector<std::uint32_t> FindMDLOutlineShells(const MDLModel& model, const MDL
     if (!candidates.empty())
     {
         const auto geometry = MakeShellGeometry(model, skeleton);
-        const auto owners   = FindMeshOwners(model);
 
         //A finite diagonal bounds every position, so the grid's cells are finite too.
-        const bool bSized = geometry.diagonal > 0 && std::isfinite(geometry.diagonal);
-
-        for (const auto mesh : candidates)
-        {
-            const auto& triangles = geometry.meshes[mesh];
-
-            if (bSized && !triangles.empty() && PointsInwards(triangles) && WrapsOtherMeshes(mesh, geometry, owners))
-                shells.push_back(mesh);
-        }
+        if (geometry.diagonal > 0 && std::isfinite(geometry.diagonal))
+            shells = SelectOutlineShells(model, geometry, candidates);
     }
 
     return shells;

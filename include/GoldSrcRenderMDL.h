@@ -258,7 +258,8 @@ ErrorCode ValidateStudioSubmodelReference(const MDLRecordingMetadata& metadata, 
 //copies of other meshes, pushed out and turned inside out, that some models draw an outline with. They keep all light
 //from the mesh they wrap in a path tracer, and double the outline a renderer draws itself. A shell is a mesh of one
 //opaque color in every skin family whose faces point inwards and lie closely outside of other meshes. A model without a
-//default pose (see BuildMDLSkeleton) keeps all its triangles.
+//default pose (see BuildMDLSkeleton) keeps all its triangles. Only the files decide, not the materials of the asset, so
+//that every reader of a model leaves out the same meshes.
 ErrorCode BuildMDLModel(const MDLAssetView& asset, MDLModel& model);
 
 //Builds the model and copies its static bindings, materials and shading. Same acceptance as BuildMDLModel.

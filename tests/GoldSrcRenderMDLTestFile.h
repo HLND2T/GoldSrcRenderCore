@@ -572,22 +572,22 @@ inline std::vector<std::uint8_t> MakeTestMDLGeometry(const TestMDLGeometry& geom
     return std::move(bytes);
 }
 
+constexpr std::uint32_t TestMDLAxes = 3;
+
 //A cube around the origin, of half extent extent, whose drawn sides point outwards, or inwards when bInwards.
 inline std::vector<Vector3> TestMDLCube(float extent, bool bInwards)
 {
-    constexpr std::uint32_t Axes = 3;
-
     std::vector<Vector3> corners;
 
-    for (std::uint32_t axis = 0; axis < Axes; ++axis)
+    for (std::uint32_t axis = 0; axis < TestMDLAxes; ++axis)
     {
         for (const float side : {-extent, extent})
         {
             const auto Corner = [&](float u, float v) {
-                float values[Axes]{};
-                values[axis]              = side;
-                values[(axis + 1) % Axes] = u * extent;
-                values[(axis + 2) % Axes] = v * extent;
+                float values[TestMDLAxes]{};
+                values[axis]                     = side;
+                values[(axis + 1) % TestMDLAxes] = u * extent;
+                values[(axis + 2) % TestMDLAxes] = v * extent;
 
                 return Vector3{values[0], values[1], values[2]};
             };

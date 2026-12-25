@@ -13,8 +13,8 @@ namespace GoldSrcRender
 //- draws only textures of one color, opaque ones, in every skin family (outlineTextures, by index in
 //  MDLModel::textures);
 //- encloses a negative volume in the default pose, so its faces point inwards;
-//- lies closely outside of other meshes, whose faces point against its own, with nearly all of its area. Submodels the
-//  bodypart never shows together do not count.
+//- has nearly all of its area in triangles whose center lies closely outside of that of a triangle of another mesh, which
+//  faces the opposite way and is not much smaller. Only meshes that every body value showing the shell shows count.
 //The last tells it from the inside of a sky, a cabin or a mouth.
 std::vector<std::uint32_t> FindMDLOutlineShells(const MDLModel& model, const MDLSkeleton& skeleton, const std::vector<bool>& outlineTextures);
 } // namespace GoldSrcRender
