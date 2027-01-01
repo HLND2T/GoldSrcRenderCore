@@ -1989,13 +1989,18 @@ std::uint32_t FindBSPLeaf(const BSPWorld& world, const Vector3& origin)
     return static_cast<std::uint32_t>(-1 - child);
 }
 
+bool SeesEveryBSPLeaf(const BSPWorld& world, std::uint32_t leaf)
+{
+    return leaf == BSPSolidLeaf || leaf >= world.leaves.size() || world.leaves[leaf].visibilityOffset == BSPAbsentOffset;
+}
+
 void FindBSPVisibleLeaves(const BSPWorld& world, std::uint32_t leaf, std::vector<std::uint8_t>& visibleLeaves)
 {
     const auto leafCount = static_cast<std::uint32_t>(world.leaves.size());
 
     visibleLeaves.assign(leafCount, 0);
 
-    if (leaf == BSPSolidLeaf || leaf >= leafCount || world.leaves[leaf].visibilityOffset == BSPAbsentOffset)
+    if (SeesEveryBSPLeaf(world, leaf))
     {
         std::fill(visibleLeaves.begin() + std::min<std::uint32_t>(1, leafCount), visibleLeaves.end(), 1);
         return;

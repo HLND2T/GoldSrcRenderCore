@@ -389,8 +389,11 @@ float GetBSPSubmodelCameraDistance(const BSPSubmodel& submodel, const Matrix4& t
 //Leaf containing origin, following the world tree; BSPSolidLeaf when origin is in solid space.
 std::uint32_t FindBSPLeaf(const BSPWorld& world, const Vector3& origin);
 
-//Marks the leaves visible from leaf, its PVS: visibleLeaves receives one flag per leaf of the world tree. BSPSolidLeaf,
-//or a file without visibility, sees every world leaf; the solid leaf itself is never visible.
+//Whether leaf has no PVS that hides a leaf from it: BSPSolidLeaf, and a leaf the file has no visibility of.
+bool SeesEveryBSPLeaf(const BSPWorld& world, std::uint32_t leaf);
+
+//Marks the leaves visible from leaf, its PVS: visibleLeaves receives one flag per leaf of the world tree. Where
+//SeesEveryBSPLeaf is true, that is every world leaf; the solid leaf itself is never visible.
 void FindBSPVisibleLeaves(const BSPWorld& world, std::uint32_t leaf, std::vector<std::uint8_t>& visibleLeaves);
 
 //Marks the surfaces visible from leaf, following GoldSrc: a surface is visible when a leaf FindBSPVisibleLeaves marks

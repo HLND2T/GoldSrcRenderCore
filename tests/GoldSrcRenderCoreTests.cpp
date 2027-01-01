@@ -313,6 +313,7 @@ static void TestBSPWorldBuild()
     const std::vector<std::uint32_t> everyLeaf{1, 2};
     Require(ListVisibleLeaves(world, 1) == firstLeaf && ListVisibleLeaves(world, 2) == secondLeaf, "each leaf sees the leaves of its row");
     Require(ListVisibleLeaves(world, BSPSolidLeaf) == everyLeaf, "the solid leaf sees every world leaf but itself");
+    Require(SeesEveryBSPLeaf(world, BSPSolidLeaf) && !SeesEveryBSPLeaf(world, 1), "only the solid leaf has no PVS");
 
     lumps = MakeTestBSPLumps();
     lumps[BSPVisibilityLump].clear();
@@ -323,6 +324,7 @@ static void TestBSPWorldBuild()
     Require(world.lightmapPages && std::all_of(world.lightmaps.begin(), world.lightmaps.end(), [](const std::vector<std::uint8_t>& layer) { return layer.empty(); }), "a fully bright world keeps its pages but allocates no layer");
     Require(CountVisible(world, 2) == 5, "without visibility every leaf sees everything");
     Require(ListVisibleLeaves(world, 2) == everyLeaf, "without visibility every leaf sees every world leaf");
+    Require(SeesEveryBSPLeaf(world, 2), "without visibility no leaf has a PVS");
 
     //Unbound textures are missing, except sky, which stays skipped.
     Require(BuildBSPWorld(TestBSPAsset(file, unbound), world) == ErrorCode::None, "build without bindings");
