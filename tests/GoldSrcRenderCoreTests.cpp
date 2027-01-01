@@ -48,6 +48,17 @@ static std::uint32_t CountVisible(const BSPWorld& world, std::uint32_t leaf)
     Require(visible.size() == world.surfaces.size(), "one visibility flag per surface");
     Require(visibleWater.size() == world.waterSurfaces.size(), "one visibility flag per water surface");
 
+    std::vector<std::uint8_t> leaves;
+    std::vector<std::uint8_t> ofLeaves;
+    std::vector<std::uint8_t> waterOfLeaves;
+    FindBSPVisibleLeaves(world, leaf, leaves);
+    FindBSPSurfacesOfLeaves(world, leaves, ofLeaves, waterOfLeaves);
+    Require(ofLeaves == visible && waterOfLeaves == visibleWater, "the leaves a leaf sees show the surfaces it sees");
+
+    leaves.assign(leaves.size(), 0);
+    FindBSPSurfacesOfLeaves(world, leaves, ofLeaves, waterOfLeaves);
+    Require(std::count(ofLeaves.begin(), ofLeaves.end(), 1) == 0, "no leaf shows no surface");
+
     return static_cast<std::uint32_t>(std::count(visible.begin(), visible.end(), 1));
 }
 
@@ -302,6 +313,7 @@ static void TestBSPWorldBuild()
     const std::vector<std::uint32_t> everyLeaf{1, 2};
     Require(ListVisibleLeaves(world, 1) == firstLeaf && ListVisibleLeaves(world, 2) == secondLeaf, "each leaf sees the leaves of its row");
     Require(ListVisibleLeaves(world, BSPSolidLeaf) == everyLeaf, "the solid leaf sees every world leaf but itself");
+    Require(SeesEveryBSPLeaf(world, BSPSolidLeaf) && !SeesEveryBSPLeaf(world, 1), "only the solid leaf has no PVS");
 
     lumps = MakeTestBSPLumps();
     lumps[BSPVisibilityLump].clear();
@@ -312,6 +324,7 @@ static void TestBSPWorldBuild()
     Require(world.lightmapPages && std::all_of(world.lightmaps.begin(), world.lightmaps.end(), [](const std::vector<std::uint8_t>& layer) { return layer.empty(); }), "a fully bright world keeps its pages but allocates no layer");
     Require(CountVisible(world, 2) == 5, "without visibility every leaf sees everything");
     Require(ListVisibleLeaves(world, 2) == everyLeaf, "without visibility every leaf sees every world leaf");
+    Require(SeesEveryBSPLeaf(world, 2), "without visibility no leaf has a PVS");
 
     //Unbound textures are missing, except sky, which stays skipped.
     Require(BuildBSPWorld(TestBSPAsset(file, unbound), world) == ErrorCode::None, "build without bindings");
