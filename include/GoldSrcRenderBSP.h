@@ -397,6 +397,9 @@ void FindBSPVisibleLeaves(const BSPWorld& world, std::uint32_t leaf, std::vector
 //lists it and the node owning it is an ancestor of such a leaf. visibleSurfaces receives one flag per surface and
 //visibleWaterSurfaces one per water surface; only those of submodel 0 can be visible.
 void FindBSPVisibleSurfaces(const BSPWorld& world, std::uint32_t leaf, std::vector<std::uint8_t>& visibleSurfaces, std::vector<std::uint8_t>& visibleWaterSurfaces);
+
+//The same for visibleLeaves, one flag per leaf of the world tree, in place of the leaves a leaf sees.
+void FindBSPSurfacesOfLeaves(const BSPWorld& world, const std::vector<std::uint8_t>& visibleLeaves, std::vector<std::uint8_t>& visibleSurfaces, std::vector<std::uint8_t>& visibleWaterSurfaces);
 } // namespace GoldSrcRender
 
 #endif

@@ -2012,10 +2012,15 @@ void FindBSPVisibleLeaves(const BSPWorld& world, std::uint32_t leaf, std::vector
 
 void FindBSPVisibleSurfaces(const BSPWorld& world, std::uint32_t leaf, std::vector<std::uint8_t>& visibleSurfaces, std::vector<std::uint8_t>& visibleWaterSurfaces)
 {
-    const auto leafCount = static_cast<std::uint32_t>(world.leaves.size());
-
     std::vector<std::uint8_t> visibleLeaves;
     FindBSPVisibleLeaves(world, leaf, visibleLeaves);
+
+    FindBSPSurfacesOfLeaves(world, visibleLeaves, visibleSurfaces, visibleWaterSurfaces);
+}
+
+void FindBSPSurfacesOfLeaves(const BSPWorld& world, const std::vector<std::uint8_t>& visibleLeaves, std::vector<std::uint8_t>& visibleSurfaces, std::vector<std::uint8_t>& visibleWaterSurfaces)
+{
+    const auto leafCount = static_cast<std::uint32_t>(world.leaves.size());
 
     //A visible leaf makes its ancestors visible; a face is drawn by the node owning it.
     std::vector<std::uint8_t> visibleNodes(world.nodes.size());

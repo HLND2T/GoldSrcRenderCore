@@ -48,6 +48,17 @@ static std::uint32_t CountVisible(const BSPWorld& world, std::uint32_t leaf)
     Require(visible.size() == world.surfaces.size(), "one visibility flag per surface");
     Require(visibleWater.size() == world.waterSurfaces.size(), "one visibility flag per water surface");
 
+    std::vector<std::uint8_t> leaves;
+    std::vector<std::uint8_t> ofLeaves;
+    std::vector<std::uint8_t> waterOfLeaves;
+    FindBSPVisibleLeaves(world, leaf, leaves);
+    FindBSPSurfacesOfLeaves(world, leaves, ofLeaves, waterOfLeaves);
+    Require(ofLeaves == visible && waterOfLeaves == visibleWater, "the leaves a leaf sees show the surfaces it sees");
+
+    leaves.assign(leaves.size(), 0);
+    FindBSPSurfacesOfLeaves(world, leaves, ofLeaves, waterOfLeaves);
+    Require(std::count(ofLeaves.begin(), ofLeaves.end(), 1) == 0, "no leaf shows no surface");
+
     return static_cast<std::uint32_t>(std::count(visible.begin(), visible.end(), 1));
 }
 
