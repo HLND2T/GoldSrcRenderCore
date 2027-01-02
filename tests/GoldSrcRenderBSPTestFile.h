@@ -77,18 +77,20 @@ constexpr std::array<std::uint8_t, 3> TestBSPFloor2Sample = {40, 50, 60};
 constexpr std::array<std::uint8_t, 3> TestBSPFloor2Style  = {70, 80, 90};
 
 //Record sizes and offsets the tests patch.
-constexpr std::uint32_t TestBSPFaceBytes       = 20;
-constexpr std::uint32_t TestBSPTexInfoBytes    = 40;
-constexpr std::uint32_t TestBSPNodeBytes       = 24;
-constexpr std::uint32_t TestBSPLeafBytes       = 28;
-constexpr std::uint32_t TestBSPFaceSideOffset  = 2;
-constexpr std::uint32_t TestBSPFaceEdgesOffset = 8;
-constexpr std::uint32_t TestBSPFaceInfoOffset  = 10;
-constexpr std::uint32_t TestBSPFaceStyleOffset = 12;
-constexpr std::uint32_t TestBSPFaceLightOffset = 16;
-constexpr std::uint32_t TestBSPNodeChildOffset = 4;
-constexpr std::uint32_t TestBSPLeafVisOffset   = 4;
-constexpr std::uint32_t TestBSPPlaneBytes      = 20;
+constexpr std::uint32_t TestBSPFaceBytes            = 20;
+constexpr std::uint32_t TestBSPTexInfoBytes         = 40;
+constexpr std::uint32_t TestBSPNodeBytes            = 24;
+constexpr std::uint32_t TestBSPLeafBytes            = 28;
+constexpr std::uint32_t TestBSPFaceSideOffset       = 2;
+constexpr std::uint32_t TestBSPFaceEdgesOffset      = 8;
+constexpr std::uint32_t TestBSPFaceInfoOffset       = 10;
+constexpr std::uint32_t TestBSPFaceStyleOffset      = 12;
+constexpr std::uint32_t TestBSPFaceLightOffset      = 16;
+constexpr std::uint32_t TestBSPNodeChildOffset      = 4;
+constexpr std::uint32_t TestBSPLeafVisOffset        = 4;
+constexpr std::uint32_t TestBSPPlaneBytes           = 20;
+constexpr std::uint32_t TestBSPModelHeadNodeOffset  = 36;
+constexpr std::uint32_t TestBSPModelVisLeavesOffset = 52;
 
 //GoldSrc plane types: PLANE_X and PLANE_Z have the x or z axis as their normal, PLANE_ANYX is the first type of a
 //plane whose normal is not an axis. Only PLANE_Z planes are read differently (horizontal water).

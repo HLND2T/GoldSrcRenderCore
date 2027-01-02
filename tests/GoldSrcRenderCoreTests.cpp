@@ -741,6 +741,107 @@ static void TestBSPCameraDistance()
     }
 }
 
+//The leaf MakeTestBSPLumpsWithInlineLeaf appends after the world's, and its VIS offset within the leaf lump.
+constexpr std::uint32_t TestBSPInlineLeaf          = TestBSPVisibleLeaves + 1;
+constexpr std::uint32_t TestBSPInlineLeafVisOffset = TestBSPInlineLeaf * TestBSPLeafBytes + TestBSPLeafVisOffset;
+
+static std::uint16_t MakeLeafChild(std::uint32_t leaf)
+{
+    return static_cast<std::uint16_t>(-1 - static_cast<std::int32_t>(leaf));
+}
+
+//Adds an inline model with its own node and leaf. Its compiler left the next free VIS offset on the leaf.
+static BSPTestLumps MakeTestBSPLumpsWithInlineLeaf()
+{
+    auto lumps = MakeTestBSPLumps();
+
+    auto& leaves = lumps[BSPLeafLump];
+    leaves.resize(leaves.size() + TestBSPLeafBytes);
+    PatchUInt32(leaves, TestBSPInlineLeaf * TestBSPLeafBytes, static_cast<std::uint32_t>(TestBSPEmptyContents));
+    PatchUInt32(leaves, TestBSPInlineLeafVisOffset, static_cast<std::uint32_t>(lumps[BSPVisibilityLump].size()));
+
+    auto&      nodes      = lumps[BSPNodeLump];
+    const auto nodeOffset = nodes.size();
+    nodes.resize(nodeOffset + TestBSPNodeBytes);
+    PatchUInt16(nodes, nodeOffset + TestBSPNodeChildOffset, MakeLeafChild(TestBSPInlineLeaf));
+    PatchUInt16(nodes, nodeOffset + TestBSPNodeChildOffset + sizeof(std::int16_t), MakeLeafChild(BSPSolidLeaf));
+
+    AddTestBSPSubmodel(lumps, static_cast<std::int32_t>(nodeOffset / TestBSPNodeBytes));
+
+    return lumps;
+}
+
+//An end offset on an unused inline leaf is built as an absent PVS; every other row stays as it is.
+static void TestBSPUnusedLeafVisibility()
+{
+    const auto bindings = MakeTestBSPBindings(1);
+    const auto lumps    = MakeTestBSPLumpsWithInlineLeaf();
+    BSPWorld   world;
+
+    for (const auto layout : {BSPLayout::GoldSrc, BSPLayout::BlueShift, BSPLayout::SvEngine})
+    {
+        const auto file  = AssembleTestBSP(lumps, layout);
+        auto       asset = TestBSPAsset(file, bindings);
+        asset.layout     = layout;
+
+        Require(ErrorCode::None == ValidateBSPAsset(asset), "accept an unused inline leaf at the end of VIS");
+        Require(ErrorCode::None == BuildBSPWorld(asset, world), "build the world with an unused inline leaf");
+        Require(TestBSPNoOffset == world.leaves.at(TestBSPInlineLeaf).visibilityOffset && SeesEveryBSPLeaf(world, TestBSPInlineLeaf), "turn the unused end offset into an absent PVS");
+        Require(std::vector<std::uint32_t>{TestBSPVisibleLeaves} == ListVisibleLeaves(world, TestBSPVisibleLeaves), "keep the last world leaf's PVS");
+        Require(AssembleTestBSP(lumps, layout) == file, "leave the borrowed file intact");
+    }
+
+    auto validRow = lumps;
+    PatchUInt32(validRow[BSPLeafLump], TestBSPInlineLeafVisOffset, 0);
+    Require(ErrorCode::None == BuildBSPWorld(TestBSPAsset(AssembleTestBSP(validRow), bindings), world), "accept a valid inline row");
+    Require(0 == world.leaves.at(TestBSPInlineLeaf).visibilityOffset, "preserve a valid inline row");
+}
+
+//Offsets stay strict on leaves that need their PVS, in files whose leaves cannot be told unused, and past the end.
+static void TestBSPInvalidLeafVisibility()
+{
+    const auto bindings  = MakeTestBSPBindings(1);
+    const auto lumps     = MakeTestBSPLumpsWithInlineLeaf();
+    const auto endOffset = static_cast<std::uint32_t>(lumps[BSPVisibilityLump].size());
+
+    const auto RequireRejected = [&bindings](const std::vector<std::uint8_t>& file, const char* pMessage) {
+        Require(ErrorCode::InvalidData == ValidateBSPAsset(TestBSPAsset(file, bindings)), pMessage);
+    };
+
+    auto countedLeaf = lumps;
+    PatchUInt32(countedLeaf[BSPModelLump], TestBSPModelVisLeavesOffset, TestBSPInlineLeaf);
+    RequireRejected(AssembleTestBSP(countedLeaf), "reject an end offset on a counted leaf outside the world tree");
+
+    auto reachedLeaf = lumps;
+    PatchUInt16(reachedLeaf[BSPNodeLump], TestBSPNodeChildOffset, MakeLeafChild(TestBSPInlineLeaf));
+    RequireRejected(AssembleTestBSP(reachedLeaf), "reject an end offset on an uncounted leaf the world tree reaches");
+
+    //Without counted leaves the rows are empty.
+    auto reachedLeafEmptyRow = reachedLeaf;
+    PatchUInt32(reachedLeafEmptyRow[BSPModelLump], TestBSPModelVisLeavesOffset, 0);
+    RequireRejected(AssembleTestBSP(reachedLeafEmptyRow), "reject an end offset on a reached leaf with an empty row");
+
+    auto nonzeroRoot = lumps;
+    PatchUInt32(nonzeroRoot[BSPModelLump], TestBSPModelHeadNodeOffset, TestBSPSubmodelHeadNode);
+    RequireRejected(AssembleTestBSP(nonzeroRoot), "reject an end offset with a nonzero world root");
+
+    auto overlappingLeafLump = AssembleTestBSP(lumps);
+    PatchUInt32(overlappingLeafLump, BSPLumpTableOffset + BSPEntityLump * BSPLumpEntryBytes, ReadBSPLumpOffset(overlappingLeafLump.data(), BSPLeafLump));
+    RequireRejected(overlappingLeafLump, "reject an end offset in a leaf lump another lump overlaps");
+
+    auto offsetPastEnd = lumps;
+    PatchUInt32(offsetPastEnd[BSPLeafLump], TestBSPInlineLeafVisOffset, endOffset + 1);
+    RequireRejected(AssembleTestBSP(offsetPastEnd), "reject an inline offset past the end of VIS");
+
+    auto negativeOffset = lumps;
+    PatchUInt32(negativeOffset[BSPLeafLump], TestBSPInlineLeafVisOffset, static_cast<std::uint32_t>(TestBSPNoOffset - 1));
+    RequireRejected(AssembleTestBSP(negativeOffset), "reject a negative inline offset other than absent");
+
+    auto truncatedRow = lumps;
+    truncatedRow[BSPVisibilityLump].push_back(0);
+    RequireRejected(AssembleTestBSP(truncatedRow), "reject a truncated zero run on an inline leaf");
+}
+
 static void TestBSPEmptyDrawingHull()
 {
     using namespace GoldSrcRenderTest;
@@ -2600,6 +2701,8 @@ int main()
     TestBSPAnimatedTextures();
     TestBSPSubmodels();
     TestBSPCameraDistance();
+    TestBSPUnusedLeafVisibility();
+    TestBSPInvalidLeafVisibility();
     TestBSPSurfaceExtentLimit();
     TestBSPSvEngineTextureCoordinates();
     TestBSPSvEngineWaterPastGoldSrcBounds();
