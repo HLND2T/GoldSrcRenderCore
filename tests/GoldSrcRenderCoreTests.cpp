@@ -741,6 +741,78 @@ static void TestBSPCameraDistance()
     }
 }
 
+//An inline model has its own node and leaf. Its compiler left the next free VIS offset on the leaf.
+static void TestBSPUnusedLeafVisibility()
+{
+    constexpr auto inlineLeaf     = TestBSPVisibleLeaves + 1;
+    constexpr auto leafVis        = inlineLeaf * TestBSPLeafBytes + TestBSPLeafVisOffset;
+    constexpr auto inlineChild    = static_cast<std::uint16_t>(-1 - static_cast<std::int32_t>(inlineLeaf));
+    constexpr auto solidChild     = static_cast<std::uint16_t>(-1 - static_cast<std::int32_t>(BSPSolidLeaf));
+    constexpr auto modelVisLeaves = BSPModelFirstFaceOffset - sizeof(std::int32_t);
+    constexpr auto modelHeadNode  = modelVisLeaves - TestBSPModelHulls * sizeof(std::int32_t);
+
+    auto       lumps     = MakeTestBSPLumps();
+    auto&      leaves    = lumps[BSPLeafLump];
+    const auto endOffset = static_cast<std::uint32_t>(lumps[BSPVisibilityLump].size());
+    leaves.resize(leaves.size() + TestBSPLeafBytes);
+    PatchUInt32(leaves, inlineLeaf * TestBSPLeafBytes, static_cast<std::uint32_t>(TestBSPEmptyContents));
+    PatchUInt32(leaves, leafVis, endOffset);
+
+    auto&      nodes      = lumps[BSPNodeLump];
+    const auto nodeOffset = nodes.size();
+    AddTestBSPSubmodel(lumps, static_cast<std::int32_t>(nodeOffset / TestBSPNodeBytes));
+    nodes.resize(nodeOffset + TestBSPNodeBytes);
+    PatchUInt16(nodes, nodeOffset + TestBSPNodeChildOffset, inlineChild);
+    PatchUInt16(nodes, nodeOffset + TestBSPNodeChildOffset + sizeof(std::int16_t), solidChild);
+
+    const auto bindings = MakeTestBSPBindings(1);
+    BSPWorld   world;
+    for (const auto layout : {BSPLayout::GoldSrc, BSPLayout::BlueShift, BSPLayout::SvEngine})
+    {
+        const auto file  = AssembleTestBSP(lumps, layout);
+        auto       asset = TestBSPAsset(file, bindings);
+        asset.layout     = layout;
+        Require(ErrorCode::None == ValidateBSPAsset(asset), "accept an unused inline leaf at the end of VIS");
+        Require(ErrorCode::None == BuildBSPWorld(asset, world), "build the world with an unused inline leaf");
+        Require(TestBSPNoOffset == world.leaves.at(inlineLeaf).visibilityOffset && SeesEveryBSPLeaf(world, inlineLeaf), "the unused end offset becomes an absent PVS");
+        Require(std::vector<std::uint32_t>{TestBSPVisibleLeaves} == ListVisibleLeaves(world, TestBSPVisibleLeaves), "keep the last world leaf's PVS");
+        Require(AssembleTestBSP(lumps, layout) == file, "leave the borrowed file intact");
+    }
+
+    const auto Validate = [&](const BSPTestLumps& input) {
+        return ValidateBSPAsset(TestBSPAsset(AssembleTestBSP(input), bindings));
+    };
+
+    auto invalid = lumps;
+    PatchUInt32(invalid[BSPModelLump], modelVisLeaves, inlineLeaf);
+    Require(ErrorCode::InvalidData == Validate(invalid), "a counted leaf needs a valid row even outside the world tree");
+    invalid = lumps;
+    PatchUInt16(invalid[BSPNodeLump], TestBSPNodeChildOffset, inlineChild);
+    Require(ErrorCode::InvalidData == Validate(invalid), "the world tree reaches a leaf beyond the visible count");
+    PatchUInt32(invalid[BSPModelLump], modelVisLeaves, 0);
+    Require(ErrorCode::InvalidData == Validate(invalid), "an empty PVS row cannot hide an invalid world offset");
+    invalid = lumps;
+    PatchUInt32(invalid[BSPModelLump], modelHeadNode, TestBSPSubmodelHeadNode);
+    Require(ErrorCode::InvalidData == Validate(invalid), "keep end offsets strict for a nonzero world root");
+
+    auto aliased = AssembleTestBSP(lumps);
+    PatchUInt32(aliased, BSPLumpTableOffset + BSPEntityLump * BSPLumpEntryBytes, ReadBSPLumpOffset(aliased.data(), BSPLeafLump));
+    Require(ErrorCode::InvalidData == ValidateBSPAsset(TestBSPAsset(aliased, bindings)), "do not normalize overlapping leaf data");
+
+    invalid = lumps;
+    PatchUInt32(invalid[BSPLeafLump], leafVis, endOffset + 1);
+    Require(ErrorCode::InvalidData == Validate(invalid), "reject an inline offset beyond VIS");
+    PatchUInt32(invalid[BSPLeafLump], leafVis, static_cast<std::uint32_t>(TestBSPNoOffset - 1));
+    Require(ErrorCode::InvalidData == Validate(invalid), "reject a negative inline offset other than absent");
+    invalid = lumps;
+    invalid[BSPVisibilityLump].push_back(0);
+    Require(ErrorCode::InvalidData == Validate(invalid), "reject a truncated zero run on an inline leaf");
+
+    PatchUInt32(leaves, leafVis, 0);
+    Require(ErrorCode::None == BuildBSPWorld(TestBSPAsset(AssembleTestBSP(lumps), bindings), world), "accept a valid inline row");
+    Require(0 == world.leaves.at(inlineLeaf).visibilityOffset, "preserve a valid inline row");
+}
+
 static void TestBSPEmptyDrawingHull()
 {
     using namespace GoldSrcRenderTest;
@@ -2600,6 +2672,7 @@ int main()
     TestBSPAnimatedTextures();
     TestBSPSubmodels();
     TestBSPCameraDistance();
+    TestBSPUnusedLeafVisibility();
     TestBSPSurfaceExtentLimit();
     TestBSPSvEngineTextureCoordinates();
     TestBSPSvEngineWaterPastGoldSrcBounds();

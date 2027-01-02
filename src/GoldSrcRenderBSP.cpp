@@ -1050,7 +1050,7 @@ static bool ValidNodeChild(std::int32_t child, std::uint32_t nodeCount, std::uin
     return static_cast<std::uint32_t>(-1 - child) < leafCount;
 }
 
-static ErrorCode ValidateBSPTree(const BSPFileView& file)
+static ErrorCode ValidateBSPTree(const BSPFileView& file, std::vector<std::uint8_t>& worldLeaves)
 {
     const auto planeCount = file.Count(BSPPlaneLump, BSPPlaneBytes);
     const auto nodeCount  = file.Count(BSPNodeLump, BSPNodeBytes);
@@ -1077,6 +1077,7 @@ static ErrorCode ValidateBSPTree(const BSPFileView& file)
     }
 
     //The world tree must be a tree: no node is reached twice, which also rules out cycles. Leaves may be shared.
+    worldLeaves.assign(leafCount, 0);
     std::vector<std::uint8_t>  visited(nodeCount);
     std::vector<std::uint32_t> pending{static_cast<std::uint32_t>(ReadInt32(file.Record(BSPModelLump, 0, BSPModelBytes), BSPModelHeadNodeOffset))};
 
@@ -1098,13 +1099,38 @@ static ErrorCode ValidateBSPTree(const BSPFileView& file)
 
             if (child >= 0)
                 pending.push_back(child);
+            else
+                worldLeaves[-1 - child] = 1;
         }
     }
 
     return ErrorCode::None;
 }
 
-static ErrorCode ValidateBSPLeaves(const BSPFileView& file, std::uint32_t visibleLeafCount)
+//Match the loader's repair only for a world rooted at node zero with a separate leaf lump.
+static bool CanNormalizeLeafVisibility(const BSPFileView& file)
+{
+    if (ReadInt32(file.Record(BSPModelLump, 0, BSPModelBytes), BSPModelHeadNodeOffset) != 0)
+        return false;
+
+    const auto start = file.offsets[BSPLeafLump];
+    const auto end   = start + file.lengths[BSPLeafLump];
+    if (start < BSPHeaderBytes)
+        return false;
+
+    for (std::uint32_t i = 0; i < BSPLumpCount; ++i)
+    {
+        if (i == BSPLeafLump || !file.lengths[i])
+            continue;
+
+        if (file.offsets[i] < end && start < file.offsets[i] + file.lengths[i])
+            return false;
+    }
+
+    return true;
+}
+
+static ErrorCode ValidateBSPLeaves(const BSPFileView& file, std::uint32_t visibleLeafCount, const std::vector<std::uint8_t>& worldLeaves)
 {
     const auto markSurfaceCount = file.Count(BSPMarkSurfaceLump, BSPMarkSurfaceBytes);
     const auto faceCount        = file.Count(BSPFaceLump, BSPFaceBytes);
@@ -1118,6 +1144,7 @@ static ErrorCode ValidateBSPLeaves(const BSPFileView& file, std::uint32_t visibl
     //Rows are decoded straight from the borrowed file.
     const auto*               pVisibility     = file.pFile + file.offsets[BSPVisibilityLump];
     const auto                visibilityBytes = file.lengths[BSPVisibilityLump];
+    const bool                bCanNormalize   = CanNormalizeLeafVisibility(file);
     std::vector<std::uint8_t> row(VisibilityRowBytes(visibleLeafCount));
 
     for (std::uint32_t i = 0; i < file.Count(BSPLeafLump, BSPLeafBytes); ++i)
@@ -1133,7 +1160,15 @@ static ErrorCode ValidateBSPLeaves(const BSPFileView& file, std::uint32_t visibl
         if (!visibilityBytes || offset == BSPAbsentOffset)
             continue;
 
-        if (offset < 0 || !DecodeVisibilityRow(pVisibility, visibilityBytes, offset, static_cast<std::uint32_t>(row.size()), row.data()))
+        //Some compilers leave the next free VIS offset on inline leaves. Both the counted rows and
+        //every leaf reached by the world tree still need their PVS, even when those sets differ.
+        if (offset == static_cast<std::int32_t>(visibilityBytes) && bCanNormalize && i > visibleLeafCount && !worldLeaves[i])
+            continue;
+
+        if (offset < 0 || static_cast<std::uint32_t>(offset) >= visibilityBytes)
+            return ErrorCode::InvalidData;
+
+        if (!DecodeVisibilityRow(pVisibility, visibilityBytes, offset, static_cast<std::uint32_t>(row.size()), row.data()))
             return ErrorCode::InvalidData;
     }
 
@@ -1175,11 +1210,12 @@ ErrorCode ValidateBSPFile(const std::uint8_t* pFile, std::uint32_t fileBytes, BS
     if (!Succeeded(code))
         return code;
 
-    code = ValidateBSPTree(file);
+    std::vector<std::uint8_t> worldLeaves;
+    code = ValidateBSPTree(file, worldLeaves);
     if (!Succeeded(code))
         return code;
 
-    return ValidateBSPLeaves(file, visibleLeafCount);
+    return ValidateBSPLeaves(file, visibleLeafCount, worldLeaves);
 }
 
 //Packs face lightmaps into pages, as GoldSrc's AllocBlock: each page tracks the filled height of every column and
@@ -1556,8 +1592,11 @@ static void BuildBSPVisibility(const BSPFileView& file, const std::vector<std::i
     {
         const auto* pLeaf = file.Record(BSPLeafLump, i, BSPLeafBytes);
 
-        auto& leaf            = world.leaves[i];
-        leaf.visibilityOffset = world.visibility.empty() ? BSPAbsentOffset : ReadInt32(pLeaf, BSPLeafVisibilityOffset);
+        //ValidateBSPLeaves permits an end offset only on an unused inline leaf.
+        const auto offset     = ReadInt32(pLeaf, BSPLeafVisibilityOffset);
+        const bool bNoRow     = world.visibility.empty() || offset == static_cast<std::int32_t>(world.visibility.size());
+        auto&      leaf       = world.leaves[i];
+        leaf.visibilityOffset = bNoRow ? BSPAbsentOffset : offset;
 
         //GoldSrc never draws the faces of solid leaves.
         if (ReadInt32(pLeaf, 0) == BSPSolidContents)
